@@ -10,6 +10,8 @@ import android.view.ViewGroup
 import android.widget.ListView
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -28,7 +30,26 @@ import org.readium.r2.shared.publication.Locator
 @OptIn(ExperimentalReadiumApi::class)
 class NativeScenarioActivity: MainActivity() {
     private val report=JSONObject()
+    private val pcm=DiagnosticPcmCapture()
+    private var cursorJob:Job?=null
+    private data class CursorSample(val atMs:Long,val track:Int?,val phase:NarrationService.Phase?,val audible:Locator?)
+    private val cursorSamples=ArrayList<CursorSample>()
+    private var cursorOverflow=false
+    private fun observeCursorEvents(){
+        val control=field("port") as? NarrationService.Port?:error("Narration service unavailable")
+        cursorJob=lifecycleScope.launch(Dispatchers.Main.immediate){
+            control.state.collect{state->
+                // A locator is app metadata only. Associate it with the
+                // independently observed real audio stream; never call it proof
+                // of the spoken words. First event wins, no eventual-match search.
+                val track=pcm.snapshot().lastOrNull{it.firstSignalMs!=null&&it.playing}?.id
+                if(cursorSamples.size<2048)cursorSamples.add(CursorSample(SystemClock.elapsedRealtime(),track,state.phase,state.audible))
+                else cursorOverflow=true
+            }
+        }
+    }
     private val started=SystemClock.elapsedRealtime()
+    private val startedWall=System.currentTimeMillis()
     private fun log(msg:String){Log.i("QuietAcceptance",msg)}
     private fun field(name:String):Any?=MainActivity::class.java.getDeclaredField(name).apply{isAccessible=true}.get(this)
     private data class Snap(val phase:NarrationService.Phase?,val audible:Locator?,val visible:Locator?,val mode:Int,val detail:String)
@@ -44,16 +65,17 @@ class NativeScenarioActivity: MainActivity() {
         if(v is ViewGroup) for(i in 0 until v.childCount) find(v.getChildAt(i),description,contains)?.let{return it}
         return null
     }
-    private suspend fun click(desc:String,contains:Boolean=false){
+    private suspend fun click(desc:String,contains:Boolean=false):Long{
         val deadline=SystemClock.elapsedRealtime()+25_000
         while(SystemClock.elapsedRealtime()<deadline){
             val v=find(window.decorView,desc,contains)
             if(v!=null){
-                if(v.performClick())return
+                val clickedAt=SystemClock.elapsedRealtime()
+                if(v.performClick())return clickedAt
                 val list=v.parent as? ListView
                 if(list!=null){
                     val position=list.getPositionForView(v)
-                    if(position>=0&&list.performItemClick(v,position,list.adapter.getItemId(position)))return
+                    if(position>=0&&list.performItemClick(v,position,list.adapter.getItemId(position)))return clickedAt
                 }
             }
             delay(250)
@@ -70,33 +92,10 @@ class NativeScenarioActivity: MainActivity() {
         }
         val s=snap();error("Timeout "+label+" phase="+s.phase+" detail="+s.detail)
     }
-    private data class Progress(val ranges:Int,val pages:Int,val longestGap:Long)
-    private suspend fun observe(ms:Long,label:String):Progress{
-        val ranges=linkedSetOf<Locator>();val pages=linkedSetOf<Pair<String,Double?>>()
-        var last:Locator?=null;var lastChange=0L;var longest=0L
-        val until=SystemClock.elapsedRealtime()+ms
-        while(SystemClock.elapsedRealtime()<until){
-            val s=snap()
-            check(s.phase!=NarrationService.Phase.ERROR){"Narration error "+s.detail}
-            check(s.phase!=NarrationService.Phase.ENDED){"Premature end"}
-            val now=SystemClock.elapsedRealtime()
-            s.audible?.let{
-                ranges.add(it)
-                if(it!=last){if(lastChange!=0L)longest=maxOf(longest,now-lastChange);lastChange=now;last=it}
-            }
-            s.visible?.let{pages.add(it.href.toString().substringBefore('#') to it.locations.progression)}
-            delay(250)
-        }
-        if(lastChange!=0L)longest=maxOf(longest,SystemClock.elapsedRealtime()-lastChange)
-        log("$label ranges=${ranges.size}, rendered pages=${pages.size}, longest cursor gap ms=$longest")
-        report.put(label,JSONObject().put("ranges",ranges.size).put("renderedPages",pages.size).put("longestCursorGapMs",longest))
-        return Progress(ranges.size,pages.size,longest)
-    }
-
     private fun page()=field("renderedPage") as? ManualReadAlongTurn.Page
     @Suppress("UNCHECKED_CAST")
     private fun points()=field("pageSpeechPoints") as List<PageSpeechBoundary>
-    private suspend fun swipe(forward:Boolean){
+    private suspend fun swipe(forward:Boolean):Long{
         val v=field("reader") as View
         val r=Rect();check(v.getGlobalVisibleRect(r)&&r.width()>200&&r.height()>200)
         val x0=if(forward)r.left+r.width()*.84f else r.left+r.width()*.16f
@@ -109,6 +108,7 @@ class NativeScenarioActivity: MainActivity() {
         event(MotionEvent.ACTION_DOWN,x0)
         for(i in 1..14){delay(16);event(MotionEvent.ACTION_MOVE,x0+(x1-x0)*i/14)}
         event(MotionEvent.ACTION_UP,x1)
+        return SystemClock.elapsedRealtime()
     }
     private suspend fun currentWithPoints():ManualReadAlongTurn.Page{
         val limit=SystemClock.elapsedRealtime()+20000
@@ -140,9 +140,63 @@ class NativeScenarioActivity: MainActivity() {
         }.getOrNull()
     }
     private suspend fun firstVisibleWord():String? = actualVisibleBoundary(page()?.index?:0)?.quote?.split(Regex("\\s+"))?.firstOrNull()
-    /** Match the complaint, not an isolated engine invariant: navigate silently
-     * to a noninitial rendered page, then tap the real Listen entry point. The
-     * first actual audible range is compared with an independently read DOM. */
+    private suspend fun firstFreshOutput(
+        marker:DiagnosticPcmCapture.Mark,clickedAt:Long,expected:PageSpeechBoundary,href:String,
+        budgetMs:Long,label:String
+    ):DiagnosticPcmCapture.StreamEvidence{
+        val end=SystemClock.elapsedRealtime()+40_000L
+        while(SystemClock.elapsedRealtime()<end){
+            val s=snap()
+            check(s.phase!=NarrationService.Phase.ERROR){"Narration error while $label: "+s.detail}
+            val stream=pcm.firstFreshSignal(marker)
+            if(stream!=null){
+                // Use the FIRST new output and FIRST metadata for that stream.
+                // Searching for the first correct locator would hide stale speech.
+                val first=cursorSamples.firstOrNull{it.atMs>=clickedAt&&it.track==stream.id&&it.phase==NarrationService.Phase.PLAYING&&it.audible!=null}
+                if(first!=null){
+                    val ms=(stream.firstSignalMs!!-clickedAt).coerceAtLeast(0L)
+                    val locator=first.audible?:error("Missing first locator")
+                    val actual=locator.text.highlight.orEmpty()
+                    report.put(label,JSONObject().put("digitalStartMs",ms).put("track",stream.id)
+                        .put("expected",expected.quote).put("firstLocatorMetadata",actual)
+                        .put("firstLocatorObservedMs",first.atMs-clickedAt).put("actionElapsedRealtimeMs",clickedAt)
+                        .put("firstSignalElapsedRealtimeMs",stream.firstSignalMs)
+                        .put("firstNonzeroSample",stream.firstNonzeroFrame)
+                        .put("headConfirmed",true).put("acousticVerified",false))
+                    check(locator.href.toString().substringBefore('#')==href&&PageSpeechMatch.find(actual,expected)==0){
+                        "$label first locator belongs elsewhere; expected "+expected.quote+" actual "+actual
+                    }
+                    check(stream.firstNonzeroFrame!=null&&stream.firstNonzeroFrame<stream.capturedHeadSamples){
+                        "$label first digital signal not retained in bounded WAV evidence"
+                    }
+                    check(ms<=budgetMs){"$label digital playback start too slow: ${ms}ms (budget ${budgetMs}ms)"}
+                    check(pcm.oldStreamsStopped(marker)){"$label old audio track still running when new PCM reached head"}
+                    log("PASS $label first new digital PCM head in ${ms}ms; locator matches viewport (not acoustic proof)")
+                    return stream
+                }
+            }
+            delay(20)
+        }
+        error("$label no new nonzero PCM reached playback head with fresh locator metadata")
+    }
+    private suspend fun requireQuiet(label:String,quietForMs:Long=650L){
+        await("$label paused phase",15_000){it.phase==NarrationService.Phase.PAUSED}
+        val deadline=SystemClock.elapsedRealtime()+2000L
+        while(!pcm.quiet()&&SystemClock.elapsedRealtime()<deadline)delay(20)
+        check(pcm.quiet()){"$label audio output did not stop on pause"}
+        val quietMark=pcm.mark()
+        val stable=SystemClock.elapsedRealtime()+quietForMs
+        while(SystemClock.elapsedRealtime()<stable){
+            check(snap().phase==NarrationService.Phase.PAUSED&&pcm.quiet()&&!pcm.advancedAfter(quietMark)){
+                "$label playback restarted or head advanced while paused"
+            }
+            delay(25)
+        }
+    }
+    /** Match the complaint: silently move to a noninitial page, independently
+     * measure the visible DOM, then press actual Listen. Screen viewport and
+     * digital playback head are independent of the narrator's location flow.
+     * Latency starts on the actual click, not a wait for an enabled control. */
     private suspend fun verifyStartFromSelectedPage(){
         val origin=page()?:error("No real initial page")
         swipe(true)
@@ -151,40 +205,34 @@ class NativeScenarioActivity: MainActivity() {
         var expected:PageSpeechBoundary?=null
         while(SystemClock.elapsedRealtime()<until){
             val now=page()
-            if(now!=null&&now.href==origin.href&&now.index!=origin.index){
+            if(now!=null&&now.href==origin.href&&now.index==origin.index+1){
                 val first=actualVisibleBoundary(now.index);delay(100)
                 val second=actualVisibleBoundary(now.index)
                 if(first!=null&&first==second&&page()==now){selected=now;expected=second;break}
             }
-            delay(50)
+            delay(40)
         }
-        val target=selected?:error("Silent swipe did not go to a real page")
+        val target=selected?:error("Silent swipe did not go to exactly next rendered page")
         val quote=expected?:error("Could not independently measure selected viewport")
         val reading=field("readingContent") as View
         val root=field("root") as View
         val safe=root.height-root.paddingTop-root.paddingBottom
         val before=reading.height
         check(safe>0&&before>=safe*.90){"Reader fills only ${before*100/safe}% of safe screen"}
-        val start=SystemClock.elapsedRealtime()
-        click("Listen to book")
-        val first=await("first actually audible range",30_000){it.phase==NarrationService.Phase.PLAYING&&it.audible!=null}
-        val elapsed=SystemClock.elapsedRealtime()-start
-        report.put("initialListen",JSONObject().put("startMs",elapsed).put("page",target.index)
-            .put("viewportPercent",before*100/safe).put("expected",quote.quote)
-            .put("actual",first.audible?.text?.highlight.orEmpty()))
-        check(first.audible?.href?.toString()?.substringBefore('#')==target.href&&atPoint(first,quote)){
-            "Listen starts elsewhere; expected actual viewport "+quote.quote+" actual "+first.audible?.text?.highlight
-        }
+        val marker=pcm.mark()
+        val clicked=click("Listen to book")
+        check(clicked-marker.atMs<=2000){"Listen control unavailable at the already visible page"}
+        firstFreshOutput(marker,clicked,quote,target.href,3000,"initialListen")
+        report.put("initialViewportPercent",before*100/safe)
         check(page()==target){"Listen visibly moved away from selected page"}
         check(reading.height==before){"Listen changed reader height from $before to ${reading.height}"}
-        check(elapsed<=3000){"Initial audible start too slow: ${elapsed}ms"}
-        log("PASS start from selected visible page in ${elapsed}ms, stable compact viewport")
     }
     private suspend fun verifyAutoPage(){
         val p=currentWithPoints();val target=points().first{it.page==p.index+1}
         val initialActual=firstVisibleWord()
         log("AUTO target synthetic quote="+target.quote+" before="+target.before+" after="+target.after+" visible current="+initialActual)
         check(initialActual==points().first{it.page==p.index}.quote.split(Regex("\\s+")).first()){"Initial map disagrees with visible viewport"}
+        val audioMark=pcm.mark()
         val until=SystemClock.elapsedRealtime()+120_000L
         var sourceTime=0L;var pageTime=0L
         while(SystemClock.elapsedRealtime()<until){
@@ -194,13 +242,14 @@ class NativeScenarioActivity: MainActivity() {
             if(pageTime==0L&&page()?.index==target.page&&page()?.href==p.href){pageTime=now;log("AUTO rendered page quote="+points().firstOrNull{it.page==target.page}?.quote+" audible="+s.audible?.text?.highlight?.take(80))}
             if(sourceTime>0&&pageTime>0){
                 val delta=pageTime-sourceTime
-                report.put("autoPage",JSONObject().put("page",target.page).put("pageFromAudibleMs",delta))
+                report.put("autoPage",JSONObject().put("page",target.page).put("pageFromLocatorMetadataMs",delta).put("acousticVerified",false))
                 check(kotlin.math.abs(delta)<=750){"Page turn not synchronized; delta="+delta}
                 delay(150)
                 val actual=firstVisibleWord()
                 report.put("autoPageVisibleWord",actual)
                 check(actual==target.quote.split(Regex("\\s+")).first()){"Predicted page word differs from visible viewport: predicted="+target.quote+" actual="+actual}
-                log("PASS aligned automatic page turn delay "+delta+"ms")
+                check(pcm.advancedAfter(audioMark)){"Page turn has no independent digital output progress"}
+                log("PASS page turn vs locator metadata delta "+delta+"ms; digital output moving (not transcribed speech)")
                 return
             }
             if(pageTime>0&&sourceTime==0L&&now-pageTime>3000)error("Page turned without matching audible source words; target="+target.quote.take(70)+" actual="+s.audible?.text?.highlight?.take(70))
@@ -210,54 +259,94 @@ class NativeScenarioActivity: MainActivity() {
     }
     private suspend fun verifySwipe(forward:Boolean,playing:Boolean){
         val origin=currentWithPoints()
-        val started=SystemClock.elapsedRealtime()
-        swipe(forward)
-        val until=SystemClock.elapsedRealtime()+40_000
+        val marker=pcm.mark()
+        val released=swipe(forward)
+        val until=SystemClock.elapsedRealtime()+12_000
         var target:ManualReadAlongTurn.Page?=null
         var exact:PageSpeechBoundary?=null
+        var committedAt=0L
+        val expectedIndex=origin.index+if(forward)1 else -1
         while(SystemClock.elapsedRealtime()<until){
             val s=snap();check(s.phase!=NarrationService.Phase.ERROR){"Swipe caused narration error "+s.detail}
             val pg=page()
-            if(pg!=null&&pg!=origin&&pg.href==origin.href){
-                if(target==null)target=pg
+            if(pg!=null&&pg!=origin){
+                check(pg.href==origin.href&&pg.index==expectedIndex){"Swipe landed on unexpected page "+pg}
+                if(target==null){target=pg;committedAt=SystemClock.elapsedRealtime()}
                 if(pg!=target)error("Old narration moved the selected page again")
-                if(exact==null){
-                    val first=actualVisibleBoundary(pg.index)
-                    delay(80)
-                    val second=actualVisibleBoundary(pg.index)
-                    if(first!=null&&first==second&&page()==pg){
-                        exact=second;log("SWIPE independently visible target="+second!!.quote+" playing="+playing)
-                    }
-                }
-                if(exact!=null){
-                    if(playing&&s.phase==NarrationService.Phase.PLAYING&&atPoint(s,exact)){
-                        val elapsed=SystemClock.elapsedRealtime()-started
-                        report.put("activeSwipe",JSONObject().put("page",pg.index).put("resumeMs",elapsed))
-                        check(firstVisibleWord()==exact.quote.split(Regex("\\s+")).first()){"Active swipe moved away from selected viewport"}
-                        check(elapsed<=8000){"Active manual seek too slow: ${elapsed}ms"}
-                        log("PASS playing swipe resumes exact visible first words");return
-                    }
-                    if(!playing&&s.phase==NarrationService.Phase.PAUSED&&s.audible==null){
-                        delay(600)
-                        check(page()==pg&&snap().audible==null&&snap().phase==NarrationService.Phase.PAUSED){"Paused swipe restarted sound"}
-                        click("Play or pause narration")
-                        await("paused swipe Play resumes exact first words",30_000){it.phase==NarrationService.Phase.PLAYING&&atPoint(it,exact!!)}
-                        check(page()==pg){"Resume returned to prior page"}
-                        check(firstVisibleWord()==exact.quote.split(Regex("\\s+")).first()){"Paused swipe moved away from selected viewport"}
-                        report.put("pausedSwipe",JSONObject().put("page",pg.index).put("resumeExact",true))
-                        return
-                    }
-                }
+                val first=actualVisibleBoundary(pg.index)
+                delay(80)
+                val second=actualVisibleBoundary(pg.index)
+                if(first!=null&&first==second&&page()==pg){exact=second;break}
             }
-            delay(40)
+            delay(25)
         }
-        error("Manual swipe did not resume at exact rendered page: target="+target+" exact="+(exact!=null))
+        val pg=target?:error("Swipe did not reach intended page")
+        val quote=exact?:error("Swipe target geometry not independently measurable")
+        report.put(if(playing)"activeSwipeScreen" else "pausedSwipeScreen",JSONObject()
+            .put("swipeUpElapsedRealtimeMs",released).put("pageObservedElapsedRealtimeMs",committedAt)
+            .put("page",pg.index).put("independentViewportQuote",quote.quote))
+        if(playing){
+            // A committed target must silence the prior output owner. A later
+            // correct location cannot excuse continued sound from the old track.
+            val stopDeadline=committedAt+750
+            while(!pcm.oldStreamsStopped(marker)&&SystemClock.elapsedRealtime()<stopDeadline)delay(20)
+            check(pcm.oldStreamsStopped(marker)){"Prior output still running after selected page committed"}
+            val old=pcm.snapshot().filter{it.id<=marker.lastId}
+            check(old.none{(it.pausedMs?:it.releasedMs?:Long.MAX_VALUE)>stopDeadline}){
+                "Old output was stopped too late after manual page commit"
+            }
+            firstFreshOutput(marker,released,quote,pg.href,8000,"activeSwipe")
+        }else{
+            await("paused swipe settles at selected cursor",15_000){it.phase==NarrationService.Phase.PAUSED&&it.audible==null}
+            requireQuiet("paused swipe")
+            check(!pcm.advancedAfter(marker)){"Paused swipe generated playback before Play"}
+            check(page()==pg){"Paused swipe did not retain selected page"}
+            val resumeMarker=pcm.mark()
+            val clicked=click("Play or pause narration")
+            firstFreshOutput(resumeMarker,clicked,quote,pg.href,8000,"pausedSwipe")
+        }
+        check(page()==pg){"Resume returned to prior page"}
+        check(firstVisibleWord()==quote.quote.split(Regex("\\s+")).first()){"Resume moved away from selected viewport"}
+    }
+    /** Inject a genuine fast pause during preparing/starting. This may race
+     * successfully past PREPARING on fast hardware, but must stop regardless.
+     * A delayed new generation after Pause is always a failure. */
+    private suspend fun verifyRapidCommands(){
+        click("Play or pause narration")
+        requireQuiet("pause before rapid resume")
+        val start=pcm.mark()
+        click("Play or pause narration")
+        // Do not wait for PLAYING: specifically exercise cancellation while
+        // synthesis, prewarm or audio-track initialization may be pending.
+        click("Play or pause narration")
+        requireQuiet("rapid resume/pause",1200)
+        check(pcm.oldStreamsStopped(start)){"An old stream survived rapid pause/resume"}
+        report.put("rapidPause",JSONObject().put("quietAfterRapidCommand",true).put("acousticVerified",false))
+    }
+    private suspend fun stopAndConfirmQuiet(){
+        (field("port") as? NarrationService.Port)?.stop()
+        val deadline=SystemClock.elapsedRealtime()+2000
+        while(!pcm.quiet()&&SystemClock.elapsedRealtime()<deadline)delay(20)
+        check(pcm.quiet()){"Audio track did not stop at diagnostic teardown"}
+        val mark=pcm.mark()
+        delay(650)
+        check(pcm.quiet()&&!pcm.advancedAfter(mark)){"Audio resumed at teardown"}
     }
     private suspend fun saveReport(){
         report.put("elapsedMs",SystemClock.elapsedRealtime()-started)
+            .put("scenarioStartElapsedRealtimeMs",started).put("scenarioStartWallClockMs",startedWall)
+            .put("evidence","Digital PCM acknowledged by real Android AudioTrack playback head; not speaker/microphone verification")
+            .put("acousticVerified",false).put("pcmTrace",pcm.summary())
+            .put("pcmTraceComplete",pcm.completeTrace()).put("cursorTraceComplete",!cursorOverflow)
         val uri=intent.data
         if(uri!=null&&uri.scheme=="content")withContext(Dispatchers.IO){
-            runCatching{contentResolver.openOutputStream(uri,"w")?.use{it.write(report.toString(2).toByteArray())}}.onFailure{Log.w("QuietAcceptance","Could not write provided result file",it)}
+            runCatching{
+                // Keep WAV excerpts out of logcat; result URI is only the
+                // platform-provided synthetic-test artifact. Explicitly mark
+                // separate audio review as incomplete.
+                val artifact=JSONObject(report.toString()).put("headConfirmedDigitalWav",pcm.digitalExcerpts())
+                contentResolver.openOutputStream(uri,"w")?.use{it.write(artifact.toString().toByteArray())}
+            }.onFailure{Log.w("QuietAcceptance","Could not write provided result file",it)}
         }
         log("RESULT "+report.toString())
     }
@@ -274,6 +363,10 @@ class NativeScenarioActivity: MainActivity() {
                 click("Open table of contents")
                 click("The return")
                 await("real chapter loaded",20_000){it.visible?.href?.toString()?.contains("next.xhtml")==true}
+                // FixtureStore's real selected book ID must match the packaged
+                // EPUB digest. Other or imported books never enter the tap.
+                pcm.installForSyntheticFixture(this@NativeScenarioActivity,field("currentBookId") as? String)
+                observeCursorEvents()
                 val errors=mutableListOf<String>()
                 suspend fun stage(label:String,run:suspend()->Unit){
                     try{run()}catch(c:CancellationException){throw c}catch(e:Exception){
@@ -281,18 +374,41 @@ class NativeScenarioActivity: MainActivity() {
                     }
                 }
                 stage("initialListen"){verifyStartFromSelectedPage()}
-                if(snap().phase==NarrationService.Phase.PLAYING)stage("autoPage"){verifyAutoPage()}
-                if(snap().phase==NarrationService.Phase.PLAYING)stage("activeSwipe"){verifySwipe(true,true)}
-                if(snap().phase==NarrationService.Phase.PLAYING)click("Play or pause narration")
-                if(snap().phase==NarrationService.Phase.PAUSED)stage("pausedSwipe"){verifySwipe(false,false)}
+                // Never silently skip a stage because a post-click PAUSED
+                // observation raced the service's asynchronous phase update.
+                stage("autoPage"){
+                    await("ready for automatic turn",15_000){it.phase==NarrationService.Phase.PLAYING}
+                    verifyAutoPage()
+                }
+                stage("activeSwipe"){
+                    await("ready for active manual turn",15_000){it.phase==NarrationService.Phase.PLAYING}
+                    verifySwipe(true,true)
+                }
+                stage("pausedSwipe"){
+                    await("ready to pause for manual turn",15_000){it.phase==NarrationService.Phase.PLAYING}
+                    click("Play or pause narration")
+                    requireQuiet("before paused swipe")
+                    verifySwipe(false,false)
+                }
+                stage("rapidCommands"){
+                    await("ready for rapid commands",15_000){it.phase==NarrationService.Phase.PLAYING}
+                    verifyRapidCommands()
+                }
+                stage("teardown"){stopAndConfirmQuiet()}
                 check(errors.isEmpty()){errors.joinToString("; ")}
-                report.put("passed",true)
+                check(pcm.completeTrace()&&!cursorOverflow){"Bounded diagnostic trace overflowed"}
+                report.put("passed",true).put("releaseAcceptance",false)
                 saveReport();finish()
             }catch(c:CancellationException){throw c}
             catch(e:Exception){
-                report.put("passed",false).put("failure",e.message.orEmpty().take(250));saveReport()
+                report.put("passed",false).put("failure",e.message.orEmpty().take(250))
+                runCatching{stopAndConfirmQuiet()}.onFailure{report.put("teardownFailure",it.message.orEmpty())}
+                saveReport()
                 // Signal a real native test failure to Test Lab; never fake pass.
                 throw AssertionError("Quiet Read native scenario failed: "+e.message,e)
+            }finally{
+                cursorJob?.cancel()
+                pcm.close()
             }
         }
     }

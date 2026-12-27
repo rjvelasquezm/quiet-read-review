@@ -5,7 +5,7 @@ def quietPilot = providers.gradleProperty('quietPilot').map { it == 'true' }.get
 def quietEmulator = providers.gradleProperty('quietEmulator').map { it == 'true' }.getOrElse(false)
 if (quietStable && quietEmulator) throw new GradleException('Emulator ABI is a lab-only option')
 if (quietStable && quietPilot) throw new GradleException('Choose stable or pilot, not both')
-def quietReaderPackage = quietStable ? 'com.quietpixel.reader' : (quietPilot ? 'com.quietpixel.reader.pilot58' : 'com.quietpixel.reader.loop64')
+def quietReaderPackage = quietStable ? 'com.quietpixel.reader' : (quietPilot ? 'com.quietpixel.reader.pilot58' : 'com.quietpixel.reader.loop65')
 def quietBridgePackage = quietStable ? 'com.quietpixel.reader.ai' : (quietPilot ? 'com.quietpixel.reader.pilot58.ai' : 'com.quietpixel.planbridge')
 android {
     namespace 'com.quietpixel.readiumlab'
@@ -21,8 +21,8 @@ android {
         minSdk 33
         targetSdk 37
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
-        versionCode 64
-        versionName(quietStable ? '0.58-preflight' : (quietPilot ? '0.58-pilot' : 'lab-0.64-reading-first'))
+        versionCode 65
+        versionName(quietStable ? '0.58-preflight' : (quietPilot ? '0.58-pilot' : 'lab-0.65-independent-review'))
     }
     buildFeatures { aidl true; buildConfig true }
     compileOptions {

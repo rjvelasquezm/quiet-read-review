@@ -32,3 +32,13 @@ internal object AndroidPcmOutputFactory:LocalPcmOutputFactory{
         }
     }
 }
+
+/** Synthetic debug diagnostics only. A separately verified fixture edition
+ * must match before any instrumentation wrapper can receive PCM. */
+internal object LocalPcmOutputDiagnostics {
+    @Volatile var debugBookId:String?=null
+    @Volatile var debugFactory:LocalPcmOutputFactory?=null
+    fun factory(bookId:String?):LocalPcmOutputFactory=
+        if(BuildConfig.DEBUG&&bookId!=null&&bookId==debugBookId)debugFactory?:AndroidPcmOutputFactory
+        else AndroidPcmOutputFactory
+}

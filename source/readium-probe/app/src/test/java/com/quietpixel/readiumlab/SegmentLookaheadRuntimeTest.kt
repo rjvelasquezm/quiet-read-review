@@ -54,7 +54,7 @@ class SegmentLookaheadRuntimeTest{
         override fun pause(){live=false}
         override fun release(){released=true;live=false}
     }
-    private class Rig(private val failSynthesisAt:Int?=null, initial:LocalPreferences=LocalPreferences(),depth:Int=1, initialPage:PageSpeechBoundary?=null,points:List<PageSpeechBoundary> = emptyList(),contextual:Boolean=false,clipFactory:((String)->SupertonicNarrator.Clip)?=null,cache:ContextAudioCache?=null,alignment:AsyncSpeechAlignment?=null):AutoCloseable{
+    private class Rig(private val failSynthesisAt:Int?=null, initial:LocalPreferences=LocalPreferences(),depth:Int=1, initialPage:PageSpeechBoundary?=null,points:List<PageSpeechBoundary> = emptyList(),contextual:Boolean=false,clipFactory:((String)->SupertonicNarrator.Clip)?=null,cache:ContextAudioCache?=null,alignment:AsyncSpeechAlignment?=null,outputWorker:ManualWorker?=null):AutoCloseable{
         val worker=ManualWorker()
         val outputs=mutableListOf<Output>()
         val synthesized=mutableListOf<String>()
@@ -73,7 +73,7 @@ class SegmentLookaheadRuntimeTest{
             },LocalPcmOutputFactory{rate->
                 assertEquals(44100,rate)
                 Output().also{outputs.add(it)}
-            },worker,depth,contextualSpeech=contextual,initialPage=initialPage,initialBoundaries=points,contextCache=cache,cacheBookId="test-book",alignment=alignment)
+            },worker,depth,contextualSpeech=contextual,initialPage=initialPage,initialBoundaries=points,contextCache=cache,cacheBookId="test-book",alignment=alignment,outputInitWorker=outputWorker)
         init{
             engine.setListener(object:TtsEngine.Listener<LocalError>{
                 override fun onStart(requestId:TtsEngine.RequestId){events.add("start:${requestId.value}");startHook()}
@@ -538,6 +538,48 @@ class SegmentLookaheadRuntimeTest{
                 assertTrue(first.marks.isEmpty())
             }
         }finally{unblocked.countDown();alignment.close()}
+    }
+
+    @Test fun coldOutputInitIsQueuedOffMainAndCanceledBeforeNativeCreation(){
+        val output=ManualWorker()
+        Rig(outputWorker=output).use{r->
+            r.speak("before","A sentence before the seek.")
+            r.runWorker()
+            assertEquals(1,output.size)
+            assertTrue(r.outputs.isEmpty())
+            // Neither UI nor synthesis is blocked waiting for track creation.
+            r.engine.stop();shadowOf(Looper.getMainLooper()).idle()
+            output.runAll();shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(r.outputs.isEmpty())
+            r.speak("after","The selected sentence.")
+            r.runWorker()
+            assertTrue(r.outputs.isEmpty())
+            output.runAll();shadowOf(Looper.getMainLooper()).idle()
+            val track=r.outputs.single();assertTrue(track.playing)
+            r.moveHead(track,1)
+            assertTrue(r.events.any{it=="start:after"})
+            assertFalse(r.events.any{it=="start:before"})
+            r.engine.stop();shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(track.playing)
+            output.runAll();assertTrue(track.released)
+        }
+        output.runAll()
+    }
+
+    @Test fun outputCreatedBeforeTeardownButNotAdoptedIsReleasedAndNeverPlays(){
+        val outputWorker=ManualWorker()
+        Rig(outputWorker=outputWorker).use{r->
+            r.speak("old","Audio track not yet adopted.")
+            r.runWorker() // queues creation off UI owner
+            outputWorker.runOne() // native creation succeeded; adoption still posted to main
+            val track=r.outputs.single()
+            assertFalse(track.playing);assertFalse(track.released)
+            r.engine.close() // Activity/service teardown clears ordinary engine callbacks
+            shadowOf(Looper.getMainLooper()).idle() // independent output completion reclaims the track
+            assertTrue(track.released);assertFalse(track.playing)
+            assertTrue(r.events.none{it=="start:old"})
+        }
+        outputWorker.runAll()
     }
 
 }

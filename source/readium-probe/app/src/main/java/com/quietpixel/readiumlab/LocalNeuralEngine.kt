@@ -57,7 +57,7 @@ internal class LocalNeuralProvider(private val context: Context, private val per
         private set
     override suspend fun createEngine(publication: Publication, initialPreferences: LocalPreferences):
         Try<LocalNeuralEngine, Error> =
-        Try.success(LocalNeuralEngine(context.applicationContext, initialPreferences, permitAudio,onCompleted, initialPage=pageStart,initialBoundaries=visibleBoundaries,contextCache=contextCache,cacheBookId=bookId,warmVoice=warmVoice,alignment=alignment).also{engine=it})
+        Try.success(LocalNeuralEngine(context.applicationContext, initialPreferences, permitAudio,onCompleted, initialPage=pageStart,initialBoundaries=visibleBoundaries,contextCache=contextCache,cacheBookId=bookId,warmVoice=warmVoice,alignment=alignment,outputFactory=LocalPcmOutputDiagnostics.factory(bookId)).also{engine=it})
     override fun createPreferencesEditor(publication: Publication, initialPreferences: LocalPreferences) =
         LocalEditor(initialPreferences)
     override fun createEmptyPreferences() = LocalPreferences()
@@ -86,9 +86,12 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
     private val synthesisPort:LocalClipSynthesis?=null,
     private val outputFactory:LocalPcmOutputFactory=AndroidPcmOutputFactory,
     private val worker:ExecutorService=Executors.newSingleThreadExecutor(),
-    private val lookaheadDepth:Int=2, private val contextualSpeech:Boolean=synthesisPort==null, initialPage:PageSpeechBoundary?=null,initialBoundaries:List<PageSpeechBoundary> = emptyList(),private val contextCache:ContextAudioCache?=null,private val cacheBookId:String?=null,private val warmVoice:SerializedNarrationResource<SupertonicNarrator>?=null,private val alignment:AsyncSpeechAlignment?=null) :
+    private val lookaheadDepth:Int=2, private val contextualSpeech:Boolean=synthesisPort==null, initialPage:PageSpeechBoundary?=null,initialBoundaries:List<PageSpeechBoundary> = emptyList(),private val contextCache:ContextAudioCache?=null,private val cacheBookId:String?=null,private val warmVoice:SerializedNarrationResource<SupertonicNarrator>?=null,private val alignment:AsyncSpeechAlignment?=null,private val outputInitWorker:ExecutorService?=if(synthesisPort==null)Executors.newSingleThreadExecutor()else null) :
     TtsEngine<LocalSettings, LocalPreferences, LocalError, LocalVoice> {
     private val main = Handler(Looper.getMainLooper())
+    // Separate from main.removeCallbacksAndMessages() so an output created
+    // concurrently with teardown always gets reclaimed by its completion.
+    private val outputCompletion = Handler(Looper.getMainLooper())
     private var narrator: SupertonicNarrator? = null // worker only
     private var deviceVoice:DeviceOfflineVoice?=null // worker only
     private var listener: TtsEngine.Listener<LocalError>? = null
@@ -344,18 +347,49 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
         }
     }
 
-    private fun play(r: Request,index:Int,clip:SupertonicNarrator.Clip) {
-        if(!valid(r)||!r.pipeline.isPlaying(index))return
-        if (!permitAudio()) { fail(r,"Audio focus unavailable; no sound was played.");return }
+    private fun play(r: Request,index:Int,clip:SupertonicNarrator.Clip,prepared:LocalPcmOutput?=null) {
+        if(!valid(r)||!r.pipeline.isPlaying(index)){
+            prepared?.let{runCatching{it.release()}};return
+        }
+        if(!permitAudio()){
+            prepared?.let{runCatching{it.release()}}
+            fail(r,"Audio focus unavailable; no sound was played.");return
+        }
         val s=r.segments[index]
+        if(audio!=null&&audioRate!=clip.sampleRate)releaseTrack()
+        // Android AudioTrack construction may block on a cold device/route.
+        // Never run that construction on the UI/transport owner or synthesis
+        // worker. Cancellation is checked again on completion before play().
+        if(audio==null&&prepared==null&&outputInitWorker!=null){
+            clipPlaying=true
+            try{outputInitWorker.execute{
+                if(!workerCurrent(r))return@execute
+                val result=runCatching{outputFactory.create(clip.sampleRate)}
+                val newOutput=result.getOrNull()
+                if(!workerCurrent(r)){
+                    newOutput?.let{runCatching{it.release()}};return@execute
+                }
+                val posted=outputCompletion.post{
+                    if(!valid(r)||!r.pipeline.isPlaying(index)){
+                        newOutput?.let{runCatching{it.release()}};return@post
+                    }
+                    clipPlaying=false
+                    if(newOutput==null){
+                        val error=result.exceptionOrNull()
+                        fail(r,if(error is Exception)outputError(error)else "Local audio initialization failed.")
+                    }else play(r,index,clip,newOutput)
+                }
+                if(!posted)newOutput?.let{runCatching{it.release()}}
+            }}catch(_:RejectedExecutionException){clipPlaying=false;fail(r,"Audio output worker unavailable.")}
+            return
+        }
         try {
             // Continuous mono stream: keep the same AudioTrack across consecutive
             // compatible clips, queue actual ready successor PCM before the current
             // boundary, and advance logical ranges only on the physical head.
             ++idleReleaseEpoch
-            if(audio!=null&&audioRate!=clip.sampleRate)releaseTrack()
             val newTrack=audio==null
-            val track=audio?:outputFactory.create(clip.sampleRate).also{audio=it;audioRate=clip.sampleRate;streamBase=0L}
+            val track=audio?:(prepared?:outputFactory.create(clip.sampleRate)).also{audio=it;audioRate=clip.sampleRate;streamBase=0L}
             val base=streamBase
             Log.d("QuietNarration","stream "+(if(newTrack)"create" else "reuse")+" t="+SystemClock.elapsedRealtime()+" base="+base)
             val prewritten=staged?.takeIf{it.request===r&&it.index==index&&it.clip===clip}
@@ -468,8 +502,11 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
         audio = null
         audioRate=0;streamBase=0;clipPlaying=false;staged=null;++idleReleaseEpoch
         if (old != null) {
-            runCatching { old.pause() }
-            runCatching { old.release() }
+            runCatching { old.pause() } // immediate sound stop
+            if(outputInitWorker!=null){
+                try{outputInitWorker.execute{runCatching{old.release()}}}
+                catch(_:RejectedExecutionException){runCatching{old.release()}}
+            }else runCatching { old.release() }
         }
     }
     private fun finish(r: Request) {
@@ -531,6 +568,7 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
             main.removeCallbacksAndMessages(null)
             worker.execute { warmed=null;narrator?.close(); narrator = null;deviceVoice?.close();deviceVoice=null }
             worker.shutdown()
+            outputInitWorker?.shutdown()
         }
     }
 }
