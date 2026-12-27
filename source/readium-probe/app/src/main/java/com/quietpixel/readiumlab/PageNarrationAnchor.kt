@@ -19,7 +19,11 @@ internal object PageSpeechMatch {
     private fun normalized(s:String):Normalized{
         val text=StringBuilder();val offsets=ArrayList<Int>()
         var white=false
-        for(i in s.indices){val c=s[i];if(c.isWhitespace()||Character.isSpaceChar(c)){if(text.isNotEmpty())white=true;continue}
+        for(i in s.indices){val c=s[i]
+            // Readium 3.4 strips these discretionary/invisible characters from
+            // the emitted text. Keep the raw output offset for every real glyph.
+            if(c=='\u00AD'||c=='\u200B')continue
+            if(c.isWhitespace()||Character.isSpaceChar(c)){if(text.isNotEmpty())white=true;continue}
             if(white){text.append(' ');offsets.add(i-1);white=false};text.append(c);offsets.add(i)}
         return Normalized(text.toString(),offsets.toIntArray())
     }
@@ -32,24 +36,38 @@ internal object PageSpeechMatch {
             while(from<=source.text.length-phrase.length){
                 val p=source.text.indexOf(phrase,from);if(p<0)break
                 val end=p+phrase.length
-                if((p==0||!source.text[p-1].isLetterOrDigit())&&(end==source.text.length||!source.text[end].isLetterOrDigit()))matches.add(p)
-                from=p+maxOf(1,phrase.length)
+                if((p==0||!Character.isLetterOrDigit(source.text.codePointBefore(p)))&&
+                    (end==source.text.length||!Character.isLetterOrDigit(source.text.codePointAt(end))))matches.add(p)
+                // Overlapping identical phrases are still ambiguous.
+                from=p+1
             }
             return matches
         }
-        fun context(p:Int,phrase:String,following:String):Boolean {
-            val prefix=source.text.substring(0,p).trimEnd()
-            val suffix=source.text.substring(p+phrase.length).trimStart()
-            // The authored source request may begin/end inside a DOM text node.
-            // Only compare real shared context of sufficient length, never padding.
+        data class Context(val available:Boolean,val agrees:Boolean)
+        fun context(p:Int,phrase:String,following:String):Context {
+            // Avoid allocating the chapter-sized prefix/suffix for every repeated
+            // occurrence. Compare at most the context that was actually captured.
+            val prefix=source.text.substring((p-before.length-1).coerceAtLeast(0),p).trimEnd()
+            val afterStart=p+phrase.length
+            val suffix=source.text.substring(afterStart,(afterStart+following.length+1).coerceAtMost(source.text.length)).trimStart()
+            // The SDK utterance may start/end inside the DOM run. Require any
+            // comparable context to agree on both sides; a matching side cannot
+            // override contradictory evidence on the other side.
             val left=minOf(prefix.length,before.length)
             val right=minOf(suffix.length,following.length)
-            return (left>=12&&prefix.takeLast(left)==before.takeLast(left))||
-                (right>=12&&suffix.take(right)==following.take(right))
+            val b=left>=12;val a=right>=12
+            val fits=(!b||prefix.takeLast(left)==before.takeLast(left))&&
+                (!a||suffix.take(right)==following.take(right))
+            return Context(b||a,fits)
         }
         val matches=positions(q)
-        if(matches.size==1)return source.offsets[matches.single()]
-        val contextual=matches.filter{p->context(p,q,after)}
+        // A quote unique within this utterance is not necessarily unique in a
+        // long authored block. Reject if there is contradictory local context.
+        if(matches.size==1){
+            val p=matches.single()
+            return source.offsets[p].takeIf{context(p,q,after).agrees}
+        }
+        val contextual=matches.filter{p->context(p,q,after).let{it.available&&it.agrees}}
         contextual.singleOrNull()?.let{return source.offsets[it]}
         // The four-word visible anchor can straddle a Readium utterance boundary.
         // Accept a shortened prefix ONLY if it is at the exact source tail and
@@ -58,7 +76,7 @@ internal object PageSpeechMatch {
             val words=q.split(' ')
             for(n in words.size-1 downTo 1){
                 val prefix=words.take(n).joinToString(" ")
-                val candidate=positions(prefix).filter{p->p+prefix.length==source.text.length&&context(p,prefix,words.drop(n).joinToString(" ")+" "+after)}
+                val candidate=positions(prefix).filter{p->p+prefix.length==source.text.length&&context(p,prefix,words.drop(n).joinToString(" ")+" "+after).let{it.available&&it.agrees}}
                 if(candidate.size==1)return source.offsets[candidate.single()]
             }
         }
@@ -77,25 +95,155 @@ internal object PageSpeechMatch {
 
 @OptIn(ExperimentalReadiumApi::class)
 internal object PageSpeechProbe {
+    /** Shared source-run mapping for the viewport and the already-visible test.
+     * Never concatenate across a footnote/noteref, nested authored block, hard
+     * line break, media boundary, or language change. Readium 3.4's iterator
+     * emits these boundaries separately (and may retain text inside a note).
+     * The anchor must therefore prove a contiguous prose quote, not invent a
+     * sentence by concatenating the DOM on either side of a note. Ordinary
+     * inline emphasis is preserved, including words split across inline tags.
+     *
+     * Mapping uses UTF-16 offsets in DOM Text nodes. Geometry operates in
+     * source order. A large Text node is searched with conservative range
+     * bounding boxes and small leaf chunks, not an arbitrary chapter-prefix
+     * node/word cap and not a binary assumption about CSS column order. */
+    private val domHelpers="""
+        const blockTags='p,h1,h2,h3,h4,h5,h6,div,section,article,li,dt,dd,blockquote,pre,td,th,caption,figcaption,aside,header,footer,address,main,body';
+        const noteTypes=new Set(['noteref','footnote','endnote','rearnote','annotation','annoref']);
+        const excludedCache=new WeakMap(),blockCache=new WeakMap(),maps=new WeakMap();
+        const white=c=>!c||/\s/u.test(c);
+        const excluded=e=>{
+          if(!e)return false;
+          if(excludedCache.has(e))return excludedCache.get(e);
+          const words=v=>(v||'').toLowerCase().trim().split(/\s+/u);
+          const note=[...words(e.getAttribute('epub:type')||e.getAttributeNS('http://www.idpf.org/2007/ops','type')),...words(e.getAttribute('role'))]
+            .some(t=>noteTypes.has(t)||t.startsWith('doc-')&&noteTypes.has(t.slice(4)));
+          const own=note||e.matches('script,style,noscript,svg,math,textarea,template,nav,[hidden],[aria-hidden="true"]');
+          const value=own||excluded(e.parentElement);
+          excludedCache.set(e,value);return value;
+        };
+        const blockFor=e=>{
+          if(blockCache.has(e))return blockCache.get(e);
+          const block=e.closest(blockTags)||document.body;
+          blockCache.set(e,block);return block;
+        };
+        const selector=e=>{let a=[];while(e&&e!==document.body){let k=1,s=e;while(s=s.previousElementSibling)if(s.tagName===e.tagName)k++;a.unshift(e.tagName.toLowerCase()+':nth-of-type('+k+')');e=e.parentElement;}return 'body'+(a.length?' > '+a.join(' > '):'');};
+        const langCache=new WeakMap();
+        const lang=e=>{if(!e)return '';if(langCache.has(e))return langCache.get(e);
+          const value=e.getAttribute('xml:lang')||e.getAttribute('lang')||lang(e.parentElement);
+          langCache.set(e,value);return value;};
+        const mapFor=block=>{
+          if(maps.has(block))return maps.get(block);
+          const runs=[],byNode=new WeakMap();
+          let parts=[],chunks=[],len=0,runLang=null;
+          const flush=()=>{
+            if(parts.length){
+              const run={text:chunks.join(''),parts,block};
+              runs.push(run);for(const p of parts)byNode.set(p.node,{run,offset:p.start});
+            }
+            parts=[];chunks=[];len=0;runLang=null;
+          };
+          const visit=n=>{
+            if(n.nodeType===Node.TEXT_NODE){
+              const value=n.textContent||'',language=lang(n.parentElement);
+              if(runLang!==null&&runLang!==language)flush();
+              runLang=language;
+              if(value){parts.push({node:n,start:len,end:len+value.length});chunks.push(value);len+=value.length;}
+            }else if(n.nodeType===Node.ELEMENT_NODE){
+              const e=n;
+              if(excluded(e)||e!==block&&(e.matches(blockTags)||e.matches('br,hr,img,audio,video'))){flush();return;}
+              // Hidden ancestors may carry ordinary prose but never constitute
+              // a visible/contiguous speech anchor.
+              const style=getComputedStyle(e);
+              if(style.display==='none'||style.visibility==='hidden'||style.visibility==='collapse'){flush();return;}
+              for(let child=e.firstChild;child;child=child.nextSibling)visit(child);
+            }
+          };
+          visit(block);flush();const result={runs,byNode};maps.set(block,result);return result;
+        };
+        const logicalWord=(run,index)=>{
+          const text=run.text;
+          if(index>=text.length||white(text[index]))return null;
+          let lo=index,hi=index+1;
+          while(lo>0&&!white(text[lo-1]))lo--;
+          while(hi<text.length&&!white(text[hi]))hi++;
+          return {lo,hi};
+        };
+        const place=(run,index,end)=>{
+          // Find the exact DOM range endpoint (UTF-16), including when a word
+          // spans multiple inline nodes. At a shared edge, start belongs to the
+          // next node and end to the preceding one.
+          const parts=run.parts;let lo=0,hi=parts.length-1;
+          while(lo<hi){const mid=(lo+hi)>>1;if(end?parts[mid].end>=index:parts[mid].end>index)hi=mid;else lo=mid+1;}
+          const part=parts[lo];return [part.node,index-part.start];
+        };
+        const sourceRange=(range,run,lo,hi)=>{
+          const a=place(run,lo,false),b=place(run,hi,true);
+          range.setStart(a[0],a[1]);range.setEnd(b[0],b[1]);
+        };
+        const startSafe=(s,i)=>i>0&&i<s.length&&/[\uDC00-\uDFFF]/u.test(s[i])?i-1:i;
+        const endSafe=(s,i)=>i>0&&i<s.length&&/[\uD800-\uDBFF]/u.test(s[i-1])?i+1:i;
+        const exactQuote=(run,word,page)=>{
+          const s=run.text,at=word.lo;let end=word.hi;
+          // Peek at most three more complete words without scanning the rest
+          // of a multi-megabyte authored text node.
+          for(let i=1;i<4;i++){
+            let next=end;while(next<s.length&&white(s[next]))next++;
+            if(next===s.length)break;
+            end=next+1;while(end<s.length&&!white(s[end]))end++;
+          }
+          if(end-at>4096)return null;
+          return {page,quote:s.slice(at,end),before:s.slice(startSafe(s,Math.max(0,at-55)),at),after:s.slice(end,endSafe(s,Math.min(s.length,end+55))),selector:selector(run.block)};
+        };
+        // Only normalize whitespace and characters Readium removes from
+        // speech. Keep a reversible table of DOM UTF-16 offsets.
+        const normalized=text=>{
+          let s='',map=[],space=false,spaceAt=0;
+          for(let i=0;i<text.length;i++){
+            const c=text[i];
+            if(c==='\u00ad'||c==='\u200b')continue;
+            if(white(c)){if(s&&!space){space=true;spaceAt=i;}continue;}
+            if(space){s+=' ';map.push(spaceAt);space=false;}
+            s+=c;map.push(i);
+          }
+          return {s,map};
+        };
+    """.trimIndent()
+
     /** A highlight already on this page should not ask the WebView to navigate
-     * again. Confirm actual rendered first-word geometry, not the estimated
-     * publication progression. If uniqueness is unknown, ordinary locator.go
-     * still owns navigation; never treat a text occurrence alone as proof. */
+     * again. Confirm actual authored first-word geometry; no prefix-node cap,
+     * and no ambiguous duplicate or partial-inline quote. */
     suspend fun visible(nav:EpubNavigatorFragment,locator:Locator):Boolean {
         val quote=locator.text.highlight.orEmpty().trim()
         if(quote.length<3)return false
         val quoted=org.json.JSONObject.quote(quote)
+        val supplied=org.json.JSONObject.quote(locator.locations.otherLocations["cssSelector"] as? String ?: "")
         val script="""(()=>{try{
-          const q=$quoted,w=window.innerWidth,h=window.innerHeight,tw=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT),r=document.createRange();
-          let n,count=0,visible=0,seen=0;while((n=tw.nextNode())&&seen++<6000){
-            const p=n.parentElement,s=n.textContent;if(!p||!s||p.closest('script,style,noscript,svg,math,textarea'))continue;
-            for(let pos=s.indexOf(q);pos>=0;pos=s.indexOf(q,pos+q.length)){
-              if(++count>1)return false;
-              r.setStart(n,pos);r.setEnd(n,pos+Math.min(q.length,q.search(/\s/)>0?q.search(/\s/):q.length));
-              if([...r.getClientRects()].some(x=>x.width>0&&x.height>0&&x.left>=0&&x.left<w&&x.bottom>0&&x.top<h))visible++;
+          $domHelpers
+          const q=normalized($quoted).s,w=window.innerWidth,h=window.innerHeight,r=document.createRange(),selected=$supplied;
+          if(!q)return false;
+          let blocks;
+          if(selected){
+            const matches=document.querySelectorAll(selected);
+            if(matches.length!==1||excluded(matches[0]))return false;
+            blocks=[blockFor(matches[0])];
+          }else blocks=[document.body,...document.body.querySelectorAll(blockTags)];
+          let count=0,visible=false;
+          for(const block of new Set(blocks)){
+            if(excluded(block))continue;
+            for(const run of mapFor(block).runs){
+              const t=normalized(run.text);
+              for(let p=t.s.indexOf(q);p>=0;p=t.s.indexOf(q,p+1)){
+                if(++count>1)return false;
+                const word=logicalWord(run,t.map[p]);
+                if(!word||word.lo!==t.map[p])return false;
+                sourceRange(r,run,word.lo,word.hi);
+                const rects=[...r.getClientRects()].filter(a=>a.width>0&&a.height>0);
+                visible=rects.length>0&&rects.every(a=>a.left>=-1&&a.right<=w+1&&a.top>=-1&&a.bottom<=h+1);
+              }
             }
           }
-          return count===1&&visible===1;
+          return count===1&&visible;
         }catch(e){return false;}})()"""
         val result=ReaderAnchor.probe{nav.evaluateJavascript(script)}?:return false
         return result.trim().trim('"')=="true"
@@ -147,42 +295,52 @@ internal object PageSpeechProbe {
             if(next<=cursor+0.75)break;
             shifts.push(next-offset);cursor=next;
           }
-          const tw=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT),r=document.createRange(),out={};
-          let n,seen=0,wordScans=0;
+          $domHelpers
+          const tw=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT),r=document.createRange(),span=document.createRange(),out={};
           const intersects=(a,shift)=>a.width>0&&a.height>0&&a.right>shift-1&&a.left<shift+w+1&&a.bottom>0&&a.top<h;
           const fullyVisible=(a,shift)=>a.width>0&&a.height>0&&a.left>=shift-1&&a.right<=shift+w+1&&a.top>=-1&&a.bottom<=h+1;
-          const selector=e=>{let a=[];while(e&&e!==document.body){let k=1,s=e;while(s=s.previousElementSibling)if(s.tagName===e.tagName)k++;a.unshift(e.tagName.toLowerCase()+':nth-of-type('+k+')');e=e.parentElement;}return 'body'+(a.length?' > '+a.join(' > '):'');};
-          // The actual Readium content parser's startElement is compared to
-          // the nearest block breadcrumb, never an inline em/span/strong.
-          const blockFor=p=>p.closest('p,h1,h2,h3,h4,h5,h6,div,section,article,li,dt,dd,blockquote,pre,td,th,caption,figcaption,aside,header,footer,address,main,body')||document.body;
-          const exactQuote=(node,m,words,k,p,page)=>{
-            const block=blockFor(p),prefix=document.createRange();prefix.setStart(block,0);prefix.setEnd(node,m.index);
-            const full=block.textContent||'',at=prefix.toString().length;
-            if(full.slice(at,at+m[0].length)===m[0]){
-              const rest=full.slice(at),match=[...rest.matchAll(/\S+/g)].slice(0,4);
-              if(match.length){const tail=match[match.length-1],end=at+tail.index+tail[0].length;
-                return {page,quote:full.slice(at,end),before:full.slice(Math.max(0,at-55),at),after:full.slice(end,end+55),selector:selector(block)};}
-            }
-            const s=node.textContent,last=words[Math.min(words.length-1,k+3)],end=last.index+last[0].length;
-            return {page,quote:s.slice(m.index,end),before:s.slice(Math.max(0,m.index-55),m.index),after:s.slice(end,end+55),selector:selector(block)};
-          };
-          while((n=tw.nextNode())&&seen++<6000&&Object.keys(out).length<shifts.length){
-            const p=n.parentElement,s=n.textContent;if(!p||!s.trim()||p.closest('script,style,noscript,svg,math,textarea'))continue;
-            const style=getComputedStyle(p);if(style.visibility==='hidden'||style.display==='none')continue;
-            r.selectNodeContents(n);const rects=[...r.getClientRects()];
-            const wanted=shifts.map((shift,i)=>i).filter(i=>!out[i]&&rects.some(a=>intersects(a,shifts[i])));
+          // Range bounding boxes are only a conservative pruning test. A
+          // wrapped/fragmented interval may overlap several columns; search
+          // both children in authored order and require real word rectangles.
+          const pending=(range,indices)=>{const box=range.getBoundingClientRect();
+            return indices.filter(i=>!out[i]&&intersects(box,shifts[i]));};
+          const all=shifts.map((_,i)=>i);
+          let n;
+          while((n=tw.nextNode())&&Object.keys(out).length<shifts.length){
+            const p=n.parentElement,s=n.textContent;if(!p||!s.trim()||excluded(p))continue;
+            r.selectNodeContents(n);const wanted=pending(r,all);
             if(!wanted.length)continue;
-            const words=[...s.matchAll(/\S+/g)];
-            // Search authored order; no binary assumption on line/column order,
-            // and no midpoint guess on fragmented or partially clipped glyphs.
-            for(let k=0;k<words.length&&wordScans++<18000&&wanted.some(i=>!out[i]);k++){
-              const m=words[k];r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);
-              const glyphs=[...r.getClientRects()];
-              for(const i of wanted){
-                if(out[i]||!glyphs.some(a=>fullyVisible(a,shifts[i])))continue;
-                out[i]=exactQuote(n,m,words,k,p,$page+i);
+            const info=mapFor(blockFor(p)).byNode.get(n);
+            if(!info)continue;
+            const run=info.run;
+            const search=(lo,hi,indices)=>{
+              if(hi<=lo)return;
+              r.setStart(n,lo);r.setEnd(n,hi);
+              const here=pending(r,indices);if(!here.length)return;
+              if(hi-lo>512){
+                const middle=lo+Math.floor((hi-lo)/2);
+                search(lo,middle,here);search(middle,hi,here);return;
               }
-            }
+              // Align the small leaf to full tokens. A word is owned by its
+              // starting offset, even if it crosses a chunk or inline node
+              // edge. A later node can re-check a split inline word, safely.
+              let start=lo,end=hi;
+              if(start>0&&!white(s[start-1]))while(start<end&&!white(s[start]))start++;
+              while(end<s.length&&!white(s[end]))end++;
+              const leaf=s.slice(start,end);
+              for(const m of leaf.matchAll(/\S+/gu)){
+                const offset=start+m.index;if(offset>=hi)break;
+                if(here.every(i=>out[i]))break;
+                const word=logicalWord(run,info.offset+offset);if(!word)continue;
+                sourceRange(span,run,word.lo,word.hi);
+                const rects=[...span.getClientRects()].filter(a=>a.width>0&&a.height>0);
+                for(const i of here){
+                  if(out[i]||!rects.length||!rects.every(a=>fullyVisible(a,shifts[i])))continue;
+                  const quote=exactQuote(run,word,$page+i);if(quote)out[i]=quote;
+                }
+              }
+            };
+            search(0,s.length,wanted);
           }
           return JSON.stringify({points:Object.keys(out).map(k=>out[k]),offset,stride,w,h,scrollWidth,columns,shifts,verticalOffset});
         }catch(e){return null;}})()"""

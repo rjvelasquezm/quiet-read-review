@@ -482,6 +482,24 @@ class SegmentLookaheadRuntimeTest{
             assertTrue(r.proofs.isEmpty())
         }
     }
+    @Test fun exactSelectedWordAfterMoreThan32SdkUtterancesNeverSpeaksPrefix(){
+        val point=PageSpeechBoundary(3,"Copper lanterns illuminate","", "", "body > p")
+        Rig(initialPage=point).use{r->
+            for(i in 0 until 80){
+                r.speak("skip$i","Earlier authored sentence $i.")
+                assertTrue(r.worker.size==0)
+                assertTrue(r.outputs.isEmpty())
+                assertTrue(r.events.contains("done:skip$i"))
+            }
+            r.speak("selected","Copper lanterns illuminate the room.")
+            r.runWorker()
+            assertEquals(listOf("Copper lanterns illuminate the room."),r.synthesized)
+            val out=r.outputs.single()
+            r.moveHead(out,1)
+            assertTrue(r.events.any{it=="start:selected"})
+            assertTrue(r.events.none{it.startsWith("start:skip")})
+        }
+    }
     @Test fun coldListenWritesPcmBeforeBlockedTimingModelAndSeekDropsOldMarks(){
         val entered=java.util.concurrent.CountDownLatch(1)
         val unblocked=java.util.concurrent.CountDownLatch(1)

@@ -117,6 +117,8 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
     private var pageBoundaries=initialBoundaries.toList()
     private var seekPage=initialPage
     private var seekSkips=0
+    private var seekScannedChars=0L
+    private var seekStartedAt=0L
     private var initialForecast:Pair<String,ForecastKey>?=null
     internal fun setPageBoundaries(points:List<PageSpeechBoundary>)=onMain{pageBoundaries=points.toList()}
 
@@ -150,11 +152,17 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
                 // The SDK may start at the containing authored paragraph instead
                 // of the rendered word. Advance only bounded silent SDK requests
                 // until the unique exact quote; never narrate or record the prefix.
-                if(++seekSkips>32){seekPage=null;listener?.onError(requestId,LocalError("Could not locate this page's exact first word."))}
-                else listener?.onDone(requestId)
+                if(seekStartedAt==0L)seekStartedAt=SystemClock.elapsedRealtime()
+                seekScannedChars+=text.length.toLong()
+                // Long authored blocks may tokenize into hundreds of SDK
+                // utterances. Bound actual work by cumulative input and time,
+                // not the former arbitrary 32-utterance cutoff.
+                if(++seekSkips>8192||seekScannedChars>2_000_000L||SystemClock.elapsedRealtime()-seekStartedAt>8000L){
+                    seekPage=null;listener?.onError(requestId,LocalError("Could not locate this page's exact first word."))
+                }else listener?.onDone(requestId)
                 return@onMain
             }
-            if(target!=null){seekPage=null;Log.d("QuietNarration","manual page exact offset=$offset")}
+            if(target!=null){seekPage=null;seekScannedChars=0;seekStartedAt=0;Log.d("QuietNarration","manual page exact offset=$offset")}
             val useContext=contextualSpeech&&config.backend==LocalBackend.BUNDLED
             val chunks = try {
                 if(useContext)SpeechSegments.contextual(text,lang?:"en",if(config.speed<.9f)200 else 300).filter{it.end()>offset}
