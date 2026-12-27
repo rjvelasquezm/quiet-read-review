@@ -1,0 +1,9 @@
+Actual targeted API37 Android framework/JVM Gradle BUILD SUCCESSFUL 31s. {'tests': 16, 'failures': 0, 'errors': 0, 'skipped': 0} across 7 suites. First compile error in test-only attempt to use hidden platform getter corrected using actual Robolectric requested listener.
+com.quietpixel.readiumlab.AndroidAudioStreamRuntimeTest 3 tests, 0 failures, 0 errors, 0 skipped
+com.quietpixel.readiumlab.DeviceVoiceRuntimeTest 1 tests, 0 failures, 0 errors, 0 skipped
+com.quietpixel.readiumlab.NarrationInterruptionRuntimeTest 3 tests, 0 failures, 0 errors, 0 skipped
+com.quietpixel.readiumlab.NarrationSettingsRuntimeTest 2 tests, 0 failures, 0 errors, 0 skipped
+com.quietpixel.readiumlab.NarrationSleepRuntimeTest 2 tests, 0 failures, 0 errors, 0 skipped
+com.quietpixel.readiumlab.PcmAudioTest 2 tests, 0 failures, 0 errors, 0 skipped
+com.quietpixel.readiumlab.PcmStreamPumpTest 3 tests, 0 failures, 0 errors, 0 skipped
+No actual Pixel audio, phone call, headset or lockscreen acceptance.

@@ -1,0 +1,11 @@
+Dec 27 2026 UTC. Android API37 only. Gradle targeted testDebugUnitTest, nine library tests PASS, zero failures/errors.
+sharedEpubAcceptsOnlyBoundedContentUris — PASS
+realBookAuthorsCoverAndSearchStayLocalAndDoNotSelect — PASS
+actualMainActivityStartsShelfAndLaunchesSystemPicker — PASS
+visibilityIsReversibleAndDoesNotTouchBookOrJournal — PASS
+sharedImportRequiresConfirmationThenCopiesActualSource — PASS
+sortOptionsKeepMissingProgressLastAndPersist — PASS
+nativeShelfClickableBeforeBookLoadAndAfterError — PASS
+hiddenRowsAreSeparatedAndRestoreUsesExactEdition — PASS
+pickerAcceptsUnknownTypeAndMultipleDocuments — PASS
+Actual local EPUB import through system picker callback and shared Activity intent confirmation, hide/restore and unchanged bytes/journal, UI targeting and actual sort choices, bounded MIME/URI admission. Not actual Pixel system chooser.

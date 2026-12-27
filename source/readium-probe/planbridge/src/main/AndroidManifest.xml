@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <permission android:name="${bridgePermission}" android:protectionLevel="signature"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <queries><package android:name="${readerPackage}"/></queries>
+    <application android:label="${bridgeLabel}" android:usesCleartextTraffic="false" android:allowBackup="false" android:hasCode="true">
+        <service android:name=".PlanBridgeService" android:exported="true" android:permission="${bridgePermission}"/>
+    </application>
+</manifest>

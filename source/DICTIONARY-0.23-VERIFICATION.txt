@@ -1,0 +1,7 @@
+Dec 27 2026 UTC. API37 only targeted testDebugUnitTest, five tests pass, no failures/errors.
+DictionaryRuntimeTest — manualLookupOpensNativeDefinitionDialogWithoutStartingAudio — PASS
+DictionaryRuntimeTest — realBundledWordNetExactAndInflectedLookupWithoutGeneratingDefinitions — PASS
+BookSearchRuntimeTest — nativeSearchRunsOnlyOnExplicitSubmitAndBack — PASS
+BookSearchRuntimeTest — directReaderSearchAndLocationControlsFitNarrowLargeText — PASS
+BookSearchRuntimeTest — realPublicationSearchFindsRepeatedPassagesWithoutNetwork — PASS
+Bundled actual licensed database and native manual query result, English exact/morphology incl finance term opportunity cost, safe missing/web URL, search/position regressions. No actual Pixel device verification.

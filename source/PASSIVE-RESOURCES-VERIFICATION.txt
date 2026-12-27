@@ -1,0 +1,41 @@
+Quiet Read 0.12 resources preflight — 2026-12-27
+Old 0.11 host validator admitted 3/3 synthetic passive-resource edge cases;
+new validator admitted 0/3. No renderer or actual external/private target used.
+38 new synthetic passive-reference host cases, 10 admission receipt/upgrade cases,
+70 pre-existing EPUB import/admission regressions passed. Two exact official
+publisher EPUBs re-downloaded and hashes matched previous references:
+Reminiscences.epub 9ac54344941f287af4dcbe2c6eb5e3610a4c34239bff2dedb2fc025314506f3b
+Ifigenia.epub 4941a76970c09f0e357167547038f73d8e1dc988168922e14a03655dae062a3c
+Both original bytes staged/committed unchanged in host test; no source redistribution.
+JVM Android framework tests: three passed, no failures/errors/skips:
+PassiveResourceRuntimeTest, ProgressTransferRuntimeTest, RealBookParserTest.
+Actual app store rejects synthetic nonlocal-resource imports before the parser,
+preserves the original files and shelf and removes incomplete stages; real sample
+reopened after old-policy admission receipt is refreshed; actual source parser
+opened two publisher books (29 and 30 reading-order resources) and verified
+their exact preceding source and duplicate handling. Portable progress regression
+continues to pass. Actual Gradle debug build compiled; stable unsigned pair subsequently built.
+Host timing exploratory: exact same file hash always checked. Median receipt+hash
+1 ms and 3 ms vs full gate 108 ms and 92 ms on cloud host with warm filesystem;
+no physical Pixel timing, renderer security, content-provider access, audio,
+model, package verification, or actual signing/installation claim.
+
+Additional host admission compatibility (not Android parser; files not bundled):
+https://www.gutenberg.org/ebooks/11.epub3.images
+Alice in Wonderland, SHA256 8920c32185106b53e7a87c101b7908193ce1ad00048ee77e0aa60f2fa2dbf4ae
+https://www.gutenberg.org/ebooks/1342.epub3.images
+Pride and Prejudice, SHA256 a36a798e6f65bda31880e50be6a758cba50e9488de98b98f0944e04d2a8e27ac
+https://www.gutenberg.org/ebooks/1661.epub3.images
+Sherlock Holmes, SHA256 1fdda8199d16c4408ceed245cf754c1813a00e2484c0f308cecd754e1e57c244
+All three admitted, original bytes unchanged. Total five real publisher/public
+domain EPUBs host admitted; two additionally opened by the actual Android JVM parser.
+
+Final stable :app:assembleRelease and :planbridge:assembleRelease including
+vital lint: BUILD SUCCESSFUL. Actual APK inspection:
+com.quietpixel.reader / versionCode 12 / 0.12-preflight unsigned, SHA256
+ba5338939618cda06c58a8c09509dda2588b7b1529f29b30606d50f6241bae06.
+com.quietpixel.reader.ai bridge versionCode 1 unsigned, exact previous binary
+SHA256 c90d9de5e70b823cdd34ac09df23c9d1dbaee3ce113d7227bbcdbcf9e5ccf2ca,
+reuse earlier saved bridge. Signature permission separation and no INTERNET in
+reader pass binary manifest verification; reader still no implicit MlKitInitProvider.
+No actual owner key, app registration, device access, real WebView test or install.

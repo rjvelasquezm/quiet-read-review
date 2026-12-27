@@ -1,0 +1,7 @@
+<resources>
+    <color name="quiet_icon_background">#F5EFE2</color>
+    <color name="quiet_widget_background">#F5EFE2</color>
+    <color name="quiet_widget_ink">#294036</color>
+    <string name="continue_reading_label">Continue reading</string>
+    <string name="quiet_widget_description">Open Quiet Read at your last reading place. No book details.</string>
+</resources>

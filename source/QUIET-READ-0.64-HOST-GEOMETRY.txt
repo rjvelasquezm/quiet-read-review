@@ -1,0 +1,12 @@
+fixture 411 760 2.625 100 x 0 stride 411.04761904761904 shifts [0, 411.04761904761904, 822.0952380952381] anchors [(0, 'The return'), (1, 'She remembered the conversation'), (2, 'kite, and the woman')]
+fixture 411 760 2.625 130 x 0 stride 411.04761904761904 shifts [0, 411.04761904761904, 822.0952380952381] anchors [(0, 'The return'), (1, 'Every street in the'), (2, 'willow trailed across the')]
+fixture 411 760 2.625 160 x 0 stride 411.04761904761904 shifts [0, 411.04761904761904, 822.0952380952381] anchors [(0, 'The return'), (1, 'map she seemed not'), (2, 'boots, and a baker')]
+fixture 411 760 2.625 130 x 420 stride 411.04761904761904 shifts [0, 402.0952380952381, 813.1428571428571] anchors [(0, 'Every street in the'), (1, 'willow trailed across the'), (2, 'left behind a series')]
+fixture 411 630 2.625 147 x 380 stride 411.04761904761904 shifts [0, 31.047619047619037, 442.0952380952381] anchors [(0, 'wooden bench, looking at'), (1, 'wooden bench, looking at'), (2, 'leaned against his open')]
+fixture 393 730 2.75 130 x 0 stride 393.09090909090907 shifts [0, 393.09090909090907, 786.1818181818181] anchors [(0, 'The return'), (1, 'small bird hop along'), (2, 'the laughter was simply')]
+silent scroll y= 0 Listen target= The return independent visible first word= The
+silent scroll y= 300 Listen target= shoulder, while the remaining independent visible first word= shoulder,
+silent scroll y= 700 Listen target= Every street in the independent visible first word= Every
+silent scroll y= 1100 Listen target= different hand, with a independent visible first word= different
+silent scroll y= 1450 Listen target= the far bank, the independent visible first word= the
+PASS vertical silent-scroll Listen plus six realistic pinned Readium CSS viewport cases, including physical scroll, nonzero offset and fractional DPR

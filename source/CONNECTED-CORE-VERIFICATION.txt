@@ -1,0 +1,9 @@
+Dec 26 23:43 UTC. Connected AI protocol prototype (separate from signed reader).
+44 authorization checks: state, PKCE, dynamic registration, callback issuer/path, replay/expiry/denial, token scope gating.
+10 actual localhost HTTP socket checks: wrong host/state, favicon probes, no reflected code, proper shutdown.
+15 identity checks: synthetic RSA signature, claims, wrong account/audience/issuer, strict JSON, discovery.
+22 catalog and SSE checks: only visible authorized model, bounded passage, no tools, no store, complete event required, reject truncated, refusal, quota failure.
+48 mock transport checks: code exchange, validated identity, server-granted scopes, access expiry, refresh, model list, successful stream, revocation and URL allowlist.
+139 checks total; no real authentication, provider inference, account or subscription usage.
+Reader author-note dialog now compiles with real Readium 3.4 hyperlink listener; physical WebView verification remains.
+Security decision: retain main reader APK with no INTERNET; optional locally installed network companion service with signature-guarded local IPC may provide connected AI without switching UI apps. Need Android Keystore storage and IPC integration and device verification. Source excerpt gate still required; reference prompt does not itself prove source. User reviews ChatGPT usage / credit limits before any actual inference; installed provider's billing behavior may use available credits according to account settings. No automatic purchases/API fallback.

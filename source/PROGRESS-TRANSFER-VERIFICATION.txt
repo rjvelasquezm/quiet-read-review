@@ -1,0 +1,31 @@
+Quiet Read 0.11 preflight — 2026-12-27
+Host pure codec: 24 assertions, exact edition/Unicode/bounded bytes/corruption/merge,
+fresh cursor move, source validation callback, stale/conflicting bookmarks, no autoplay.
+Actual Android JVM framework / Readium parser test ProgressTransferRuntimeTest:
+single synthetic original edition, actual book opener, portable read/write bytes,
+preview does not mutate, keep current vs explicit exported place, fresh import preview,
+serialized writer persists cursor and both marks, independently reloads journal from disk,
+rejects stale snapshot, attempts to erase existing mark and invented text highlight.
+Final 2 selected app tests (ProgressTransferRuntimeTest, ReleaseIdentityRuntimeTest)
+passed after fresh-import fix; prior default-lane 5 app tests + 3 bridge tests passed:
+Nano privacy, continue widget, progress, lab package/permissions, and actual simulated
+bridge caller checks including same-cert wrong-package rejection. No actual network calls.
+Signer guard: one positive real Android tool signing + seven negative cases (wrong hash,
+package, version, cert, already signed, output exists, loose key mode), test APK and key
+discarded; directory cleanup verified. Never touched owner's key or device.
+The connected bridge's real AI sign-in, Mini PC owner signing, Android picker and provider
+I/O, physical renderer/narration/voice quality, actual upgrade/installation remain untested.
+0.10 lab remains user's current beta. Do not deliver an unsigned stable candidate as installable.
+
+Stable lane :app:assembleRelease :planbridge:assembleRelease (including vital lint):
+BUILD SUCCESSFUL. Verified exact unsigned pair:
+reader: com.quietpixel.reader / versionCode 11 / 0.11-preflight
+AI Link: com.quietpixel.reader.ai / versionCode 1 / 0.1-preflight
+reader SHA-256 72c807cc3d8e37ee87a56d791f927b5860b43fb4a3c01b7a9f063ec5a93d1add
+bridge SHA-256 c90d9de5e70b823cdd34ac09df23c9d1dbaee3ce113d7227bbcdbcf9e5ccf2ca
+Both unsigned, valid archive, actual manifests: distinct package and signature permission;
+only AI Link requests INTERNET; reader's implicit MLKitInitProvider absent. Compiled
+ReaderPlanLink class uses com.quietpixel.reader.ai and the actual service class namespace;
+compiled PlanBridgeService allowlists com.quietpixel.reader. Lab permission and old package
+visibility not present in stable peer manifests. Stable assembleDebug dry-run was refused
+as task absent. No real signing key, no signer installation, no device acceptance.

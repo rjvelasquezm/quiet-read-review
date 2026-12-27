@@ -1,0 +1,22 @@
+0.27 Android 17/API37 framework/JVM verification, December 27, 2026.
+Local text estimates and authored anchor counts tested; no actual Pixel/WebView rendering or WPM monitoring.
+com.quietpixel.readiumlab.BookSearchRuntimeTest: 4 passed
+  PASS nativeSearchRunsOnlyOnExplicitSubmitAndBack
+  PASS directReaderSearchAndLocationControlsFitNarrowLargeText
+  PASS searchResultTraversalRetainsQueryAndExactOriginalPlaceWithCompactNativeControls
+  PASS realPublicationSearchFindsRepeatedPassagesWithoutNetwork
+com.quietpixel.readiumlab.ChapterNavigationRuntimeTest: 4 passed
+  PASS systemBackRequiresDeliberateLibraryConfirmation
+  PASS realReadiumAuthoredNestedContentsResolvesLocalChapterTargets
+  PASS nativeChapterPanelRoutesOnlyChosenItemAndReturnsToBook
+  PASS narrowLargeTextReaderChromeKeepsExplicitControlsInsideScreen
+com.quietpixel.readiumlab.LibraryBackupRuntimeTest: 4 passed
+  PASS exportedLibraryPreviewAndUnsafeArchivesRejected
+  PASS nativeBackupPickerExportAndRestorePreviewCancel
+  PASS exportedSettingsAreExplicitAndBackendNeverRestored
+  PASS freshEditionPreviewRestoreAndRepeatPreserveNewerChanges
+com.quietpixel.readiumlab.ReadingExtentRuntimeTest: 3 passed
+  PASS countsRenderedTextAndOnlyUniqueLocalAuthoredAnchors
+  PASS nativeLocationPopupShowsAssumedPaceAndOriginalChapterWithoutMoving
+  PASS realPublicationEstimatesExactNestedChapterBoundariesWithoutGuessingFromProgression
+TOTAL 15 passed, zero failures/errors/skips.

@@ -1,0 +1,8 @@
+Host model initialization: 1.130s
+Phrase 1: 29 chars, audio 2.290s, synth 1.617s, RTF=0.706
+Phrase 2: 22 chars, audio 1.851s, synth 1.130s, RTF=0.611
+Phrase 3: 33 chars, audio 2.410s, synth 1.641s, RTF=0.681
+Phrase 4: 142 chars, audio 9.513s, synth 4.352s, RTF=0.457
+Phrase 5: 64 chars, audio 4.570s, synth 2.547s, RTF=0.557
+Model-only estimated in-passage boundary gaps: serial 9.669s vs one-lookahead 1.941s. Not measured on Android.
+Two-slot queue model estimate from rounded measured data: 0.572s. Actual device not tested.

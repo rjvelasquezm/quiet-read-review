@@ -1,0 +1,40 @@
+7859ab8e959a19b8042c0341fd9f7b63d76deaa53896c2e0231d612d841c74e1  Quiet-Read-Background-Lab-0.3.apk
+191648602 Quiet-Read-Background-Lab-0.3.apk
+package: name='com.quietpixel.readiumlab' versionCode='3' versionName='lab-0.3' platformBuildVersionName='17' platformBuildVersionCode='37' compileSdkVersion='37' compileSdkVersionCodename='17'
+minSdkVersion:'33'
+targetSdkVersion:'37'
+uses-permission: name='android.permission.FOREGROUND_SERVICE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK'
+uses-permission: name='android.permission.WAKE_LOCK'
+uses-permission: name='com.quietpixel.readiumlab.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+native-code: 'arm64-v8a'
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v3.2 scheme (APK Signature Scheme v3.2): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+16KiB alignment passed
+          E: service (line=29)
+            A: http://schemas.android.com/apk/res/android:name(0x01010003)="com.quietpixel.readiumlab.NarrationService" (Raw: "com.quietpixel.readiumlab.NarrationService")
+            A: http://schemas.android.com/apk/res/android:exported(0x01010010)=false
+            A: http://schemas.android.com/apk/res/android:foregroundServiceType(0x01010599)=0x00000002
+              E: intent-filter (line=33)
+                  E: action (line=34)
+                    A: http://schemas.android.com/apk/res/android:name(0x01010003)="androidx.media3.session.MediaSessionService" (Raw: "androidx.media3.session.MediaSessionService")
+          E: activity (line=38)
+            A: http://schemas.android.com/apk/res/android:name(0x01010003)="com.quietpixel.readiumlab.MainActivity" (Raw: "com.quietpixel.readiumlab.MainActivity")
+ZIP CRC; 9 model assets and 4 ARM64 libraries byte-identical to verified official inputs.
+  Class descriptor  : 'Lcom/quietpixel/readiumlab/AudioFocusLease;'
+  Class descriptor  : 'Lcom/quietpixel/readiumlab/FixtureJournal;'
+  Class descriptor  : 'Lcom/quietpixel/readiumlab/FixtureStore;'
+  Class descriptor  : 'Lcom/quietpixel/readiumlab/LocalNeuralEngine;'
+  Class descriptor  : 'Lcom/quietpixel/readiumlab/MainActivity;'
+  Class descriptor  : 'Lcom/quietpixel/readiumlab/NarrationService;'
+19 continuity assertions passed (host reducer only).
+23 persistence assertions passed (host Java, not Android I/O).
+74 segment checks passed
+14 focus lease assertions passed (host, not Android platform focus).

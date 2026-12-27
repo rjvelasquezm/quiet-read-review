@@ -1,0 +1,10 @@
+Dec 27 2026 UTC. Gradle targeted testDebugUnitTest, API 37 for Android framework tests, Java PCM independent. Eight tests pass, no errors/failures.
+NarrationSettingsRuntimeTest — nativeVoiceSettingsDialogPersistsValueWithoutStartingNarration — PASS
+NarrationSettingsRuntimeTest — exactVoiceAndRatePersistAndReachEngineWithoutSynthesizing — PASS
+AndroidAudioStreamRuntimeTest — shortClipRequiresThresholdAtOrBelowItsRealFrames — PASS
+AndroidAudioStreamRuntimeTest — realAndroidApiStreamCanPrimeBeforePlayWithoutStaticStateTrap — PASS
+AndroidAudioStreamRuntimeTest — refusedOrRouteChangedThresholdFailsExplicitlyBeforePretendingToRead — PASS
+PcmStreamPumpTest — badWriteOrPlaybackCannotFakeCompletion — PASS
+PcmStreamPumpTest — partialZeroWritesResumeWithoutDroppingOrRepeatingSamples — PASS
+PcmStreamPumpTest — longClipUsesBoundedWritesAndNeverEndsUntilPlayback — PASS
+Native setting dialogs, actual saved engine configuration, no auto-play, stream play/pause API simulation, short threshold and real frame evidence. No physical playback.

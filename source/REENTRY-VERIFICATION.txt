@@ -1,0 +1,5 @@
+Dec 26 23:54 UTC. Native Kotlin resolver and reader cue compiled; simulated Android-framework tests passed. No physical WebView selection/locator or actual provider requests tested.
+<testsuite name="com.quietpixel.readiumlab.RealBookParserTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-26T23:54:01.764Z" hostname="7a64f4a0221d" time="0.732">
+<testsuite name="com.quietpixel.readiumlab.SourceResolverTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-26T23:53:58.006Z" hostname="7a64f4a0221d" time="3.755">
+  <system-out><![CDATA[Readium publication opened and exact preceding source verified: Reminiscences of a Stock Operator; 29 reading-order resources
+Readium publication opened and exact preceding source verified: Ifigenia; 30 reading-order resources

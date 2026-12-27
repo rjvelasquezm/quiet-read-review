@@ -1,0 +1,23 @@
+0.29 Android 17/API37 framework/JVM verification, December 27, 2026.
+Actual Android picker callback mixed source copy, not physical Pixel chooser or WebView.
+com.quietpixel.readiumlab.ImportReportRuntimeTest: 2 passed
+  PASS actualPickerImportsMixedBatchWithoutObscuringShelfAndProvidesNamedOutcomes
+  PASS diagnosticsKeepHiddenDuplicateGuidanceAndPlainLabels
+com.quietpixel.readiumlab.LibraryBackupRuntimeTest: 4 passed
+  PASS exportedLibraryPreviewAndUnsafeArchivesRejected
+  PASS nativeBackupPickerExportAndRestorePreviewCancel
+  PASS exportedSettingsAreExplicitAndBackendNeverRestored
+  PASS freshEditionPreviewRestoreAndRepeatPreserveNewerChanges
+com.quietpixel.readiumlab.LibraryNavigationRuntimeTest: 9 passed
+  PASS sharedEpubAcceptsOnlyBoundedContentUris
+  PASS realBookAuthorsCoverAndSearchStayLocalAndDoNotSelect
+  PASS actualMainActivityStartsShelfAndLaunchesSystemPicker
+  PASS visibilityIsReversibleAndDoesNotTouchBookOrJournal
+  PASS sharedImportRequiresConfirmationThenCopiesActualSource
+  PASS sortOptionsKeepMissingProgressLastAndPersist
+  PASS nativeShelfClickableBeforeBookLoadAndAfterError
+  PASS hiddenRowsAreSeparatedAndRestoreUsesExactEdition
+  PASS pickerAcceptsUnknownTypeAndMultipleDocuments
+com.quietpixel.readiumlab.PassiveResourceRuntimeTest: 1 passed
+  PASS unsafeSelectedImportsFailBeforeParserAndOldReceiptIsRevalidated
+TOTAL 16 passed, zero failures/errors/skips.

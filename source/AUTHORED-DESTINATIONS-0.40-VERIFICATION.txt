@@ -1,0 +1,6 @@
+Actual targeted :app:testDebugUnitTest BUILD SUCCESSFUL 50s, {'tests': 14, 'failures': 0, 'errors': 0, 'skipped': 0} across 4 suites, Android framework API37 only. Actual Readium synthetic local EPUB parser and native dialog/selector tests.
+com.quietpixel.readiumlab.BookDestinationsRuntimeTest 3 tests, 0 failures, 0 errors, 0 skipped
+com.quietpixel.readiumlab.BookSearchRuntimeTest 4 tests, 0 failures, 0 errors, 0 skipped
+com.quietpixel.readiumlab.ChapterNavigationRuntimeTest 4 tests, 0 failures, 0 errors, 0 skipped
+com.quietpixel.readiumlab.InternalLinkRuntimeTest 3 tests, 0 failures, 0 errors, 0 skipped
+Not physical Pixel acceptance.

@@ -1,0 +1,6 @@
+Quiet Read offline text-to-audio alignment experiment. Official OpenAI Whisper Tiny multilingual weights (MIT; checkpoint SHA256 65147644a518d12f04e32d6f3b26facc3f8dd46e5390956a9424a650c0ce22b9; verified by official downloader) exported locally with the upstream Sherpa ONNX cross-attention export scripts (Apache 2.0), not the ordinary no-timestamp export.
+Export script URLs: https://github.com/k2-fsa/sherpa-onnx/tree/master/scripts/whisper/
+export-onnx-with-attention.py SHA256 15c08253672923e244f0fdc3f747d797c24b48f73d0ec3e16999bceafd2746a3
+export-onnx.py SHA256 5e0ddabfac8330ee9aecaba4c1b4286d1cd9f88df4cd30e54706b011bf976e45
+Python 3.12, torch 2.7.1+cpu, openai-whisper 20250625, onnx 1.18.0, onnxruntime 1.22.1. Run: python export-onnx-with-attention.py --model tiny.
+Includes model and exporter licenses. The application uses generated book audio only, not microphone input; no network or personal data uploaded. Decoder cross-attention gives estimated actual token timing; the source is matched conservatively and never rewritten.

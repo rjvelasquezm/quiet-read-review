@@ -1,0 +1,7 @@
+Actual targeted Gradle :app:testDebugUnitTest BUILD SUCCESSFUL 51s. {'tests': 13, 'failures': 0, 'errors': 0, 'skipped': 0} across 5 suites; Android framework API37 only.
+com.quietpixel.readiumlab.AppearanceRuntimeTest 3 tests, 0 failures, 0 errors, 0 skipped
+com.quietpixel.readiumlab.BookAppearanceRuntimeTest 2 tests, 0 failures, 0 errors, 0 skipped
+com.quietpixel.readiumlab.NotebookExportRuntimeTest 3 tests, 0 failures, 0 errors, 0 skipped
+com.quietpixel.readiumlab.SafeAreaRuntimeTest 2 tests, 0 failures, 0 errors, 0 skipped
+com.quietpixel.readiumlab.VolumePageKeysRuntimeTest 3 tests, 0 failures, 0 errors, 0 skipped
+Not actual physical Pixel key interception or page-turn acceptance.

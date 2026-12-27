@@ -1,0 +1,25 @@
+0.32 Android 17/API37 framework/JVM verification — local edition organization.
+Actual native shelf controls and organization dialogs, backup source/merge, no physical Pixel WebView verification.
+com.quietpixel.readiumlab.ImportReportRuntimeTest: 2 passed
+  PASS actualPickerImportsMixedBatchWithoutObscuringShelfAndProvidesNamedOutcomes
+  PASS diagnosticsKeepHiddenDuplicateGuidanceAndPlainLabels
+com.quietpixel.readiumlab.LibraryBackupRuntimeTest: 4 passed
+  PASS exportedLibraryPreviewAndUnsafeArchivesRejected
+  PASS nativeBackupPickerExportAndRestorePreviewCancel
+  PASS exportedSettingsAreExplicitAndBackendNeverRestored
+  PASS freshEditionPreviewRestoreAndRepeatPreserveNewerChanges
+com.quietpixel.readiumlab.LibraryNavigationRuntimeTest: 9 passed
+  PASS sharedEpubAcceptsOnlyBoundedContentUris
+  PASS realBookAuthorsCoverAndSearchStayLocalAndDoNotSelect
+  PASS actualMainActivityStartsShelfAndLaunchesSystemPicker
+  PASS visibilityIsReversibleAndDoesNotTouchBookOrJournal
+  PASS sharedImportRequiresConfirmationThenCopiesActualSource
+  PASS sortOptionsKeepMissingProgressLastAndPersist
+  PASS nativeShelfClickableBeforeBookLoadAndAfterError
+  PASS hiddenRowsAreSeparatedAndRestoreUsesExactEdition
+  PASS pickerAcceptsUnknownTypeAndMultipleDocuments
+com.quietpixel.readiumlab.ShelfOrganizationRuntimeTest: 3 passed
+  PASS nativeShelfFiltersFavoritesStatusAndCollectionsAndImportResetsFilter
+  PASS explicitStatesAreEditionScopedAndCollectionsDeduplicateWithoutGuessing
+  PASS actualOrganizationDialogFavoriteAndCollectionKeepEditionUnchanged
+TOTAL 18 passed, zero failures/errors/skips.

@@ -1,0 +1,37 @@
+Dec 27 00:07 UTC. Both packages compiled using official GA ML Kit prompt SDK. 7 Android-framework JVM tests passed; 24 host policy checks. No real model inference, account, device or download.
+nano-privacy-build.log:BUILD SUCCESSFUL in 42s
+nano-runtime.log:BUILD SUCCESSFUL in 1m 22s
+<testsuite name="com.quietpixel.readiumlab.NanoPrivacyRuntimeTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-27T00:06:35.311Z" hostname="85dc753ade51" time="12.255">
+<testsuite name="com.quietpixel.readiumlab.RealBookParserTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-27T00:06:47.569Z" hostname="85dc753ade51" time="0.978">
+<testsuite name="com.quietpixel.readiumlab.SourceResolverTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-27T00:06:48.551Z" hostname="85dc753ade51" time="0.059">
+<testsuite name="com.quietpixel.planbridge.BridgeRuntimeTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-27T00:06:54.064Z" hostname="85dc753ade51" time="3.021">
+package: name='com.quietpixel.readiumlab' versionCode='8' versionName='lab-0.8' platformBuildVersionName='17' platformBuildVersionCode='37' compileSdkVersion='37' compileSdkVersionCodename='17'
+minSdkVersion:'33'
+targetSdkVersion:'37'
+uses-permission: name='com.quietpixel.planbridge.BIND_PRIVATE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK'
+package: com.quietpixel.readiumlab
+uses-permission: name='com.quietpixel.planbridge.BIND_PRIVATE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK'
+uses-permission: name='android.permission.WAKE_LOCK'
+uses-permission: name='com.google.android.apps.aicore.service.BIND_SERVICE'
+permission: com.quietpixel.readiumlab.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+uses-permission: name='com.quietpixel.readiumlab.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+package: com.quietpixel.planbridge
+permission: com.quietpixel.planbridge.BIND_PRIVATE
+uses-permission: name='android.permission.INTERNET'
+No automatic MlKitInitProvider in reader
+V2 Signer: certificate DN: C=US, O=Android, CN=Android Debug
+V2 Signer: certificate SHA-256 digest: 3744e60eaea9377f01cf4784382129a74abde3e60d18120b671f1552fb6c2d59
+V2 Signer: certificate SHA-1 digest: 3aba449377c839fac956744fdff64cffd0e1c8c2
+V2 Signer: certificate DN: C=US, O=Android, CN=Android Debug
+V2 Signer: certificate SHA-256 digest: 3744e60eaea9377f01cf4784382129a74abde3e60d18120b671f1552fb6c2d59
+V2 Signer: certificate SHA-1 digest: 3aba449377c839fac956744fdff64cffd0e1c8c2
+Verification successful
+Verification successful
+079d6c13b2ac54ac0ce1e988f7f683e4a269712ec7d54953002674db3d2fb9db  Quiet-Read-Nano-Lab-0.8.apk
+dfe78bc8aec1f4ebb408fd2977cb6cecbe3c959530e05fb81699fda0ddf7957f  Quiet-Read-AI-Link-Lab-0.1-matched-0.8.apk
+Fresh build environment generated a different lab certificate from 0.7/old AI Link; install only matched pair into a fresh isolated lab after authorization. Do not uninstall or upgrade existing data.
+Official SDK D8 warning UsageMetadata companion missing; build success, real model invocation must test.
