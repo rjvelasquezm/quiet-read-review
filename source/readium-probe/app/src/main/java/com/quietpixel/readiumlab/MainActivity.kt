@@ -2399,6 +2399,14 @@ open class MainActivity:FragmentActivity() {
         }
         updateControls()
     }
+    /** Initial Listen has not acquired an audio route yet. Failure is silent
+     * reading, not an armed Play button that a later swipe can accidentally start. */
+    private fun initialListenFailed(message:String){
+        ++userTicket;pendingStart=null
+        cancelManualTurn();followGesture.cancel();lastFollowed=null;follow=true
+        mode=0;silentPositionArmed=true
+        status.text=message;updateControls()
+    }
     private fun beginVoice(){
         val v=visual?:return
         val id=currentBookId?:return
@@ -2408,29 +2416,70 @@ open class MainActivity:FragmentActivity() {
         val startMove=moveSequence
         status.text="Preparing offline narration…"
         pending=lifecycleScope.launch{
-            val page=renderedPage
-            val startHref=(page?.href?:v.currentLocator.value.href.toString().substringBefore('#'))
-            val points=PageSpeechProbe.current(v,page?.index?:0)
-            val point=points.firstOrNull()
-            val base=v.currentLocator.value
-            if(ticket!=userTicket||edition!=bookTicket||visual!==v||!visible||mode==0||currentBookId!=id||shelfOpen)return@launch
-            if(moveSequence!=startMove){status.text="Page moved. Tap Play to read this page.";updateControls();return@launch}
-            // Actual viewport is authoritative. If measurement failed or page
-            // changed while it was being read, do not speak a guessed position.
-            if(point==null||point.selector.isBlank()||base.href.toString().substringBefore('#')!=startHref||
-                (renderedPage?.href?:v.currentLocator.value.href.toString().substringBefore('#'))!=startHref||
-                (page!=null&&renderedPage!=page)){
-                status.text="Could not locate the visible text. Tap Play to retry.";updateControls();return@launch
+            fun ownsRequest()=ticket==userTicket&&edition==bookTicket&&visual===v&&visible&&mode!=0&&currentBookId==id
+            fun current()=ownsRequest()&&moveSequence==startMove&&!shelfOpen&&!contentsOpen&&!searchOpen&&!bookmarksOpen&&!notesOpen
+            fun fail(message:String){if(ownsRequest())initialListenFailed(message)}
+            // The only automatic empty-page advance is for this explicit Listen
+            // action. An unavailable/unstable probe is NOT proof of an empty page.
+            // Bound the scan and require an actual pagination/locator change and
+            // a new viewport measurement before speaking from a later page.
+            var skipped=0
+            while(current()){
+                val page=renderedPage
+                val baseBefore=v.currentLocator.value
+                val startHref=page?.href?:baseBefore.href.toString().substringBefore('#')
+                val result=PageSpeechProbe.currentResult(v,page?.index?:0)
+                if(!current()){
+                    fail("Page moved. Tap Listen to read this page.");return@launch
+                }
+                val base=v.currentLocator.value
+                if(base.href.toString().substringBefore('#')!=startHref||
+                    (renderedPage?.href?:base.href.toString().substringBefore('#'))!=startHref||
+                    (page!=null&&renderedPage!=page)){
+                    fail("Page moved. Tap Listen to read this page.");return@launch
+                }
+                when(result){
+                    PageSpeechProbe.CurrentResult.Unavailable->{
+                        fail("Could not locate the visible text. Tap Listen to retry.");return@launch
+                    }
+                    PageSpeechProbe.CurrentResult.Empty->{
+                        if(skipped>=8||!v.goForward(false)){
+                            fail("No readable text found nearby. Turn to text and tap Listen.");return@launch
+                        }
+                        ++skipped
+                        // A paginated advance requires the actual page callback,
+                        // not a model-only locator change from an accepted jump.
+                        fun moved()=renderedPage!=page||
+                            (style.scroll()&&v.currentLocator.value!=base)
+                        val changed=kotlinx.coroutines.withTimeoutOrNull(1500){
+                            while(current()&&!moved())delay(20)
+                            current()&&moved()
+                        }==true
+                        if(!changed){
+                            fail("Could not locate the visible text. Tap Listen to retry.");return@launch
+                        }
+                        delay(55) // the new page event can precede committed WebView layout
+                    }
+                    is PageSpeechProbe.CurrentResult.Found->{
+                        val points=result.points
+                        val point=points.firstOrNull()
+                        if(point==null||point.selector.isBlank()){
+                            fail("Could not locate the visible text. Tap Listen to retry.");return@launch
+                        }
+                        val anchor=point.locator(base)
+                        pageSpeechPoints=points;pageSpeechHref=startHref
+                        val control=port
+                        if(control==null){pendingStart=StartRequest(id,anchor,point,points,startMove);status.text="Connecting narration…"}
+                        else{
+                            control.startAtVisible(id,anchor,point,points)
+                            // Future boundaries are optional. Do not delay audible start.
+                            if(page!=null&&!style.scroll())schedulePageProbe(page)
+                        }
+                        return@launch
+                    }
+                }
             }
-            val anchor=point.locator(base)
-            pageSpeechPoints=points;pageSpeechHref=startHref
-            val control=port
-            if(control==null){pendingStart=StartRequest(id,anchor,point,points,startMove);status.text="Connecting narration…"}
-            else{
-                control.startAtVisible(id,anchor,point,points)
-                // Compute future page boundaries independently; do not delay audible start.
-                if(page!=null&&!style.scroll())schedulePageProbe(page)
-            }
+            fail("Page moved. Tap Listen to read this page.")
         }
     }
     private fun updateBookmarkControl(){
@@ -2590,10 +2639,13 @@ open class MainActivity:FragmentActivity() {
         if(mode!=1||!visible||shelfOpen||contentsOpen||searchOpen||bookmarksOpen||notesOpen)return
         val stateAtCommit=control.state.value
         if(stateAtCommit.bookId!=id){
-            // User navigated before the initial connection/measurement
-            // could begin a narration route. Cancel it and use the fresh page.
+            // An in-flight explicit Listen may follow the user's new page;
+            // a failed or retired Listen cannot turn an ordinary swipe into Play.
+            val starting=pending?.isActive==true||pendingStart?.bookId==id
             ++userTicket;pending?.cancel();pending=null;pendingStart=null
-            follow=true;beginVoice();return
+            if(starting){follow=true;beginVoice()}
+            else initialListenFailed("Tap Listen to read this page.")
+            return
         }
         val resume=manualResumePending||stateAtCommit.phase==NarrationService.Phase.PLAYING||stateAtCommit.phase==NarrationService.Phase.PREPARING
         manualResumePending=resume;unresolvedManualPage=null
@@ -2640,35 +2692,39 @@ open class MainActivity:FragmentActivity() {
     private suspend fun showAudible(){
         val v=visual?:return
         val locator=audio.audible?:return
-        if(mode!=1||!follow||!visible||audio.bookId!=currentBookId||shelfOpen||contentsOpen||searchOpen||bookmarksOpen||notesOpen)return
+        val edition=bookTicket
+        val move=moveSequence
+        val id=currentBookId
+        fun owned()=mode==1&&follow&&visible&&visual===v&&bookTicket==edition&&moveSequence==move&&
+            currentBookId==id&&audio.bookId==id&&audio.audible==locator&&
+            !manualTurn.pending()&&!shelfOpen&&!contentsOpen&&!searchOpen&&!bookmarksOpen&&!notesOpen
+        if(!owned())return
         val key=v to locator
         if(lastFollowed==key)return
-        // Readium's go() returns whether the request was accepted, not whether
-        // the WebView has reached it. Navigate to the start of the exact phrase
-        // rather than a quote spanning multiple rendered pages.
         val start=SpokenAnchor.leading(locator)
         val page=renderedPage
-        val point=if(pageSpeechHref==locator.href.toString().substringBefore('#'))pageSpeechPoints.firstOrNull{
+        val href=locator.href.toString().substringBefore('#')
+        val point=if(pageSpeechHref==href)pageSpeechPoints.firstOrNull{
             PageSpeechMatch.find(locator.text.highlight.orEmpty(),it)==0} else null
-        val sameResource=page?.href==locator.href.toString().substringBefore('#')
-        val nextPage=point!=null&&page!=null&&point.page==page.index+1&&page.href==pageSpeechHref&&!style.scroll()
-        // A locator highlight may span a column break. In paged read-along the
-        // first verified word, not a rectangle for the whole highlighted phrase,
-        // owns turns. A null match stays on the current page; it is not evidence
-        // that the audio has reached the next page.
-        val hasNextBoundary=page!=null&&!style.scroll()&&pageSpeechHref==page.href&&
-            pageSpeechPoints.any{it.page==page.index+1}
-        val alreadyHere=if(nextPage)false else sameResource&&(hasNextBoundary||
-            (point!=null&&point.page==page?.index)||PageSpeechProbe.visible(v,start))
-        // A swipe can begin while a WebView query is suspended. Recheck ownership
-        // before any page jump, not merely after it has already moved the page.
-        if(mode!=1||!follow||manualTurn.pending()||visual!==v||audio.audible!=locator)return
-        val accepted=when{nextPage->v.goForward(false);alreadyHere->true;else->v.go(start,false)}
+        val sameResource=page?.href==href
+        val nextPage=point!=null&&page!=null&&point.page==page.index+1&&sameResource&&!style.scroll()
+        // Exact boundary events have a cheap fast path. A known FUTURE boundary
+        // does not show where a later audible word is; when alignment missed that
+        // one event, ask about the actual leading word instead of silently freezing.
+        val alreadyHere=!nextPage&&sameResource&&
+            ((point!=null&&point.page==page?.index)||PageSpeechProbe.visible(v,start))
+        // Geometry is asynchronous. A touch, new edition, hidden screen or
+        // newer page callback while measuring retires this navigation request.
+        if(!owned()||renderedPage!=page)return
+        val accepted=when{
+            nextPage->v.goForward(false)||v.go(start,false)
+            alreadyHere->true
+            else->v.go(start,false)
+        }
         android.util.Log.d("QuietNarration","follow request t="+android.os.SystemClock.elapsedRealtime()+" accepted="+accepted)
-        if(!accepted)return
-        if(mode!=1||!follow||visual!==v||audio.audible!=locator)return
+        if(!accepted||!owned())return
         v.applyDecorations(listOf(Decoration("spoken",locator,Decoration.Style.Highlight(style.paper().highlight))),"spoken")
-        if(mode==1&&follow&&visual===v&&audio.audible==locator)lastFollowed=key
+        if(owned())lastFollowed=key
     }
     private fun openVolumePageKeys(){
         val selected=if(VolumePageKeys.enabled(this))1 else 0
