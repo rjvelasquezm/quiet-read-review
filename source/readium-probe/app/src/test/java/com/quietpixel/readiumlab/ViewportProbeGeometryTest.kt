@@ -28,6 +28,16 @@ class ViewportProbeGeometryTest {
         assertFalse(first.settledWith(snapshot(shifts=listOf(0.0,410.0))))
         assertTrue(first.settledWith(first.copy()))
     }
+    @Test fun stableImageOnlyPageIsDistinctFromUnmeasurableOrClippedText() {
+        val empty=snapshot(points=emptyList()).copy(readableIntersection=false)
+        val clipped=empty.copy(readableIntersection=true)
+        assertEquals(PageSpeechProbe.CurrentResult.Empty,PageSpeechProbe.classify(empty,empty.copy()))
+        assertEquals(PageSpeechProbe.CurrentResult.Unavailable,PageSpeechProbe.classify(empty,clipped))
+        assertEquals(PageSpeechProbe.CurrentResult.Unavailable,PageSpeechProbe.classify(clipped,clipped.copy()))
+        assertEquals(PageSpeechProbe.CurrentResult.Unavailable,PageSpeechProbe.classify(empty,empty.copy(offset=380.0)))
+        val found=snapshot()
+        assertEquals(PageSpeechProbe.CurrentResult.Found(listOf(boundary)),PageSpeechProbe.classify(found,found.copy()))
+    }
     @Test fun truncatedLastPageUsesActualMaximumOffset() {
         assertTrue(snapshot(x=1589.0,scrollWidth=2000.0).snapped())
     }

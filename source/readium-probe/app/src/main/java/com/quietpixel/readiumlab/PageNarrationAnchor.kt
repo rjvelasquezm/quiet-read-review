@@ -7,12 +7,20 @@ import org.readium.r2.shared.publication.Locator
 
 /** Exact source quotes from real rendered word rectangles. Restricted to the
  * current and next two LTR columns; do not guess audio timestamps. */
-internal data class PageSpeechBoundary(val page:Int,val quote:String,val before:String,val after:String,val selector:String="") {
+internal data class PageSpeechBoundary(val page:Int,val quote:String,val before:String,val after:String,val selector:String="",
+    val startFromResourceBeginning:Boolean=false) {
     fun locator(base:Locator):Locator=base.copy(text=Locator.Text(before=before,highlight=quote,after=after),
         // Readium HTML ContentIterator accepts a block CSS selector. A stale
         // progression of 1.0 overrides it and jumps to resource end; a stale
         // fragment can override the visual destination. Discard both.
         locations=if(selector.isBlank())base.locations else Locator.Locations(otherLocations=mapOf("cssSelector" to selector)))
+    /** Readium 3.4 uses zero as both a legitimate first element and its
+     * unset start-index sentinel. If a first authored block emits multiple
+     * elements (br/media/nested blocks), its CSS seek can silently skip the
+     * first line. Start the iterator at resource zero for that block; still
+     * apply the exact quote in the engine. Preserve the visual CSS identity. */
+    fun iteratorLocator(base:Locator):Locator =
+        if(startFromResourceBeginning)base.copy(locations=Locator.Locations()) else locator(base)
 }
 internal object PageSpeechMatch {
     private data class Normalized(val text:String,val offsets:IntArray)
@@ -29,7 +37,7 @@ internal object PageSpeechMatch {
     }
     fun find(s:String,b:PageSpeechBoundary):Int?{
         val source=normalized(s);val q=normalized(b.quote).text
-        if(q.isBlank())return null
+        if(q.isBlank()||q.codePoints().noneMatch{Character.isLetterOrDigit(it)})return null
         val before=normalized(b.before).text.takeLast(48);val after=normalized(b.after).text.take(48)
         fun positions(phrase:String):List<Int>{
             val matches=mutableListOf<Int>();var from=0
@@ -43,7 +51,7 @@ internal object PageSpeechMatch {
             }
             return matches
         }
-        data class Context(val available:Boolean,val agrees:Boolean)
+        data class Context(val available:Boolean,val agrees:Boolean,val substantial:Boolean)
         fun context(p:Int,phrase:String,following:String):Context {
             // Avoid allocating the chapter-sized prefix/suffix for every repeated
             // occurrence. Compare at most the context that was actually captured.
@@ -55,17 +63,21 @@ internal object PageSpeechMatch {
             // override contradictory evidence on the other side.
             val left=minOf(prefix.length,before.length)
             val right=minOf(suffix.length,following.length)
-            val b=left>=12;val a=right>=12
+            val b=left>0;val a=right>0
             val fits=(!b||prefix.takeLast(left)==before.takeLast(left))&&
                 (!a||suffix.take(right)==following.take(right))
-            return Context(b||a,fits)
+            return Context(b||a,fits,left>=12||right>=12)
         }
         val matches=positions(q)
         // A quote unique within this utterance is not necessarily unique in a
         // long authored block. Reject if there is contradictory local context.
         if(matches.size==1){
             val p=matches.single()
-            return source.offsets[p].takeIf{context(p,q,after).agrees}
+            val ctx=context(p,q,after)
+            // Even 1-11 characters can disprove a repeated phrase. If a
+            // target carries context and this whole utterance carries none,
+            // accepting its quote alone cannot establish the intended place.
+            return source.offsets[p].takeIf{ctx.agrees&&(ctx.available||(before.isEmpty()&&after.isEmpty()))}
         }
         val contextual=matches.filter{p->context(p,q,after).let{it.available&&it.agrees}}
         contextual.singleOrNull()?.let{return source.offsets[it]}
@@ -76,7 +88,7 @@ internal object PageSpeechMatch {
             val words=q.split(' ')
             for(n in words.size-1 downTo 1){
                 val prefix=words.take(n).joinToString(" ")
-                val candidate=positions(prefix).filter{p->p+prefix.length==source.text.length&&context(p,prefix,words.drop(n).joinToString(" ")+" "+after).let{it.available&&it.agrees}}
+                val candidate=positions(prefix).filter{p->p+prefix.length==source.text.length&&context(p,prefix,words.drop(n).joinToString(" ")+" "+after).let{it.substantial&&it.agrees}}
                 if(candidate.size==1)return source.offsets[candidate.single()]
             }
         }
@@ -112,6 +124,7 @@ internal object PageSpeechProbe {
         const noteTypes=new Set(['noteref','footnote','endnote','rearnote','annotation','annoref']);
         const excludedCache=new WeakMap(),blockCache=new WeakMap(),maps=new WeakMap();
         const white=c=>!c||/\s/u.test(c);
+        const readable=s=>/[\p{L}\p{N}]/u.test(s);
         const excluded=e=>{
           if(!e)return false;
           if(excludedCache.has(e))return excludedCache.get(e);
@@ -183,8 +196,9 @@ internal object PageSpeechProbe {
         };
         const startSafe=(s,i)=>i>0&&i<s.length&&/[\uDC00-\uDFFF]/u.test(s[i])?i-1:i;
         const endSafe=(s,i)=>i>0&&i<s.length&&/[\uD800-\uDBFF]/u.test(s[i-1])?i+1:i;
-        const exactQuote=(run,word,page)=>{
+        const exactQuote=(run,word,page,firstBlock)=>{
           const s=run.text,at=word.lo;let end=word.hi;
+          if(!readable(s.slice(at,end)))return null;
           // Peek at most three more complete words without scanning the rest
           // of a multi-megabyte authored text node.
           for(let i=1;i<4;i++){
@@ -193,7 +207,7 @@ internal object PageSpeechProbe {
             end=next+1;while(end<s.length&&!white(s[end]))end++;
           }
           if(end-at>4096)return null;
-          return {page,quote:s.slice(at,end),before:s.slice(startSafe(s,Math.max(0,at-55)),at),after:s.slice(end,endSafe(s,Math.min(s.length,end+55))),selector:selector(run.block)};
+          return {page,quote:s.slice(at,end),before:s.slice(startSafe(s,Math.max(0,at-55)),at),after:s.slice(end,endSafe(s,Math.min(s.length,end+55))),selector:selector(run.block),startFromResourceBeginning:run.block===firstBlock&&!!run.block.querySelector("br,hr,img,audio,video,"+blockTags)};
         };
         // Only normalize whitespace and characters Readium removes from
         // speech. Keep a reversible table of DOM UTF-16 offsets.
@@ -215,13 +229,13 @@ internal object PageSpeechProbe {
      * and no ambiguous duplicate or partial-inline quote. */
     suspend fun visible(nav:EpubNavigatorFragment,locator:Locator):Boolean {
         val quote=locator.text.highlight.orEmpty().trim()
-        if(quote.length<3)return false
+        if(quote.codePoints().noneMatch{Character.isLetterOrDigit(it)})return false
         val quoted=org.json.JSONObject.quote(quote)
         val supplied=org.json.JSONObject.quote(locator.locations.otherLocations["cssSelector"] as? String ?: "")
         val script="""(()=>{try{
           $domHelpers
           const q=normalized($quoted).s,w=window.innerWidth,h=window.innerHeight,r=document.createRange(),selected=$supplied;
-          if(!q)return false;
+          if(!q||!readable(q))return false;
           let blocks;
           if(selected){
             const matches=document.querySelectorAll(selected);
@@ -234,9 +248,13 @@ internal object PageSpeechProbe {
             for(const run of mapFor(block).runs){
               const t=normalized(run.text);
               for(let p=t.s.indexOf(q);p>=0;p=t.s.indexOf(q,p+1)){
-                if(++count>1)return false;
                 const word=logicalWord(run,t.map[p]);
-                if(!word||word.lo!==t.map[p])return false;
+                if(!word||word.lo!==t.map[p])continue;
+                // A single letter is a valid heading, but not a prefix of a word.
+                // Count only actual full-word occurrences, never substring hits.
+                const tail=t.map[p+q.length-1]+1;
+                if(tail<run.text.length&&/[\p{L}\p{N}]/u.test(run.text.slice(tail,tail+2).match(/^./u)?.[0]||"")&&/[\p{L}\p{N}]$/u.test(q))continue;
+                if(++count>1)return false;
                 sourceRange(r,run,word.lo,word.hi);
                 const rects=[...r.getClientRects()].filter(a=>a.width>0&&a.height>0);
                 visible=rects.length>0&&rects.every(a=>a.left>=-1&&a.right<=w+1&&a.top>=-1&&a.bottom<=h+1);
@@ -257,11 +275,11 @@ internal object PageSpeechProbe {
      * The probe returns numeric geometry for diagnostics (never book text in
      * production logs). Snapshots must settle before a manual seek is made. */
     internal data class Snapshot(val points:List<PageSpeechBoundary>,val offset:Double,val stride:Double,
-        val viewportWidth:Double,val viewportHeight:Double,val scrollWidth:Double,val columnCount:Int,val shifts:List<Double>,val verticalOffset:Double=0.0){
+        val viewportWidth:Double,val viewportHeight:Double,val scrollWidth:Double,val columnCount:Int,val shifts:List<Double>,val verticalOffset:Double=0.0,val readableIntersection:Boolean=false){
         fun settledWith(other:Snapshot):Boolean =
             kotlin.math.abs(offset-other.offset)<0.75&&kotlin.math.abs(verticalOffset-other.verticalOffset)<0.75&&kotlin.math.abs(stride-other.stride)<0.75&&
                 viewportWidth==other.viewportWidth&&viewportHeight==other.viewportHeight&&
-                scrollWidth==other.scrollWidth&&columnCount==other.columnCount&&shifts==other.shifts&&points==other.points
+                scrollWidth==other.scrollWidth&&columnCount==other.columnCount&&shifts==other.shifts&&points==other.points&&readableIntersection==other.readableIntersection
         fun snapped():Boolean {
             val nearest=kotlin.math.round(offset/stride)*stride
             return kotlin.math.abs(offset-nearest)<2.0||
@@ -272,9 +290,9 @@ internal object PageSpeechProbe {
         val token=JSONTokener(raw).nextValue()
         val o=if(token is String)org.json.JSONObject(token)else token as org.json.JSONObject
         val items=o.getJSONArray("points")
-        val points=(0 until items.length()).map{val p=items.getJSONObject(it);PageSpeechBoundary(p.getInt("page"),p.getString("quote"),p.getString("before"),p.getString("after"),p.getString("selector"))}.filter{it.quote.isNotBlank()}
+        val points=(0 until items.length()).map{val p=items.getJSONObject(it);PageSpeechBoundary(p.getInt("page"),p.getString("quote"),p.getString("before"),p.getString("after"),p.getString("selector"),p.optBoolean("startFromResourceBeginning",false))}.filter{it.quote.isNotBlank()}
         val shifts=o.getJSONArray("shifts")
-        Snapshot(points,o.getDouble("offset"),o.getDouble("stride"),o.getDouble("w"),o.getDouble("h"),o.getDouble("scrollWidth"),o.getInt("columns"),(0 until shifts.length()).map{shifts.getDouble(it)},o.optDouble("verticalOffset",0.0))
+        Snapshot(points,o.getDouble("offset"),o.getDouble("stride"),o.getDouble("w"),o.getDouble("h"),o.getDouble("scrollWidth"),o.getInt("columns"),(0 until shifts.length()).map{shifts.getDouble(it)},o.optDouble("verticalOffset",0.0),o.optBoolean("readableIntersection",false))
     }.getOrNull()
 
     private suspend fun once(nav:EpubNavigatorFragment,page:Int,future:Boolean=true):Snapshot?{
@@ -305,13 +323,20 @@ internal object PageSpeechProbe {
           const pending=(range,indices)=>{const box=range.getBoundingClientRect();
             return indices.filter(i=>!out[i]&&intersects(box,shifts[i]));};
           const all=shifts.map((_,i)=>i);
-          let n;
+          let n,firstBlock=null,readableIntersection=false;
           while((n=tw.nextNode())&&Object.keys(out).length<shifts.length){
             const p=n.parentElement,s=n.textContent;if(!p||!s.trim()||excluded(p))continue;
+            // First authored text block, independent of scroll position.
+            if(!firstBlock)firstBlock=blockFor(p);
             r.selectNodeContents(n);const wanted=pending(r,all);
             if(!wanted.length)continue;
             const info=mapFor(blockFor(p)).byNode.get(n);
-            if(!info)continue;
+            if(!info){
+              // A visible node with unreadable geometry/mapping is not proof
+              // that this is an image-only/non-text viewport.
+              if(wanted.includes(0)&&readable(s))readableIntersection=true;
+              continue;
+            }
             const run=info.run;
             const search=(lo,hi,indices)=>{
               if(hi<=lo)return;
@@ -321,28 +346,35 @@ internal object PageSpeechProbe {
                 const middle=lo+Math.floor((hi-lo)/2);
                 search(lo,middle,here);search(middle,hi,here);return;
               }
-              // Align the small leaf to full tokens. A word is owned by its
-              // starting offset, even if it crosses a chunk or inline node
-              // edge. A later node can re-check a split inline word, safely.
+              // Align the small leaf to full tokens. A word crossing the
+              // chunk/inline boundary may start outside a visible leaf.
+              // Check its true geometry rather than classifying as empty.
               let start=lo,end=hi;
-              if(start>0&&!white(s[start-1]))while(start<end&&!white(s[start]))start++;
+              if(start>0&&!white(s[start-1])){
+                while(start>0&&!white(s[start-1])&&lo-start<4096)start--;
+                if(start>0&&!white(s[start-1])){
+                  if(here.includes(0))readableIntersection=true;
+                  return;
+                }
+              }
               while(end<s.length&&!white(s[end]))end++;
               const leaf=s.slice(start,end);
               for(const m of leaf.matchAll(/\S+/gu)){
                 const offset=start+m.index;if(offset>=hi)break;
                 if(here.every(i=>out[i]))break;
-                const word=logicalWord(run,info.offset+offset);if(!word)continue;
+                const word=logicalWord(run,info.offset+offset);if(!word||!readable(run.text.slice(word.lo,word.hi)))continue;
                 sourceRange(span,run,word.lo,word.hi);
                 const rects=[...span.getClientRects()].filter(a=>a.width>0&&a.height>0);
+                if(here.includes(0)&&rects.some(a=>intersects(a,0)))readableIntersection=true;
                 for(const i of here){
                   if(out[i]||!rects.length||!rects.every(a=>fullyVisible(a,shifts[i])))continue;
-                  const quote=exactQuote(run,word,$page+i);if(quote)out[i]=quote;
+                  const quote=exactQuote(run,word,$page+i,firstBlock);if(quote)out[i]=quote;
                 }
               }
             };
             search(0,s.length,wanted);
           }
-          return JSON.stringify({points:Object.keys(out).map(k=>out[k]),offset,stride,w,h,scrollWidth,columns,shifts,verticalOffset});
+          return JSON.stringify({points:Object.keys(out).map(k=>out[k]),offset,stride,w,h,scrollWidth,columns,shifts,verticalOffset,readableIntersection});
         }catch(e){return null;}})()"""
         val raw=ReaderAnchor.probe{nav.evaluateJavascript(script)}?:return null
         return decode(raw)
@@ -351,19 +383,37 @@ internal object PageSpeechProbe {
      * scrolling. A future-column prediction or saved locator is never authority.
      * Read only the current window; a second matching snapshot proves stability.
      * Do not demand a horizontal snapped index for a vertically scrolled page. */
-    suspend fun current(nav:EpubNavigatorFragment,page:Int):List<PageSpeechBoundary>{
-        var prior=once(nav,page,false)?:return emptyList()
+    internal sealed interface CurrentResult{
+        data class Found(val points:List<PageSpeechBoundary>):CurrentResult
+        data object Empty:CurrentResult
+        data object Unavailable:CurrentResult
+    }
+    internal fun classify(prior:Snapshot,next:Snapshot):CurrentResult{
+        if(!prior.settledWith(next))return CurrentResult.Unavailable
+        if(next.points.isNotEmpty())return CurrentResult.Found(next.points)
+        // A clipped word is still text. Do NOT advance a legitimate readable
+        // page just because there is no fully visible word to use as anchor.
+        return if(next.readableIntersection)CurrentResult.Unavailable else CurrentResult.Empty
+    }
+    suspend fun currentResult(nav:EpubNavigatorFragment,page:Int):CurrentResult{
+        var prior=once(nav,page,false)?:return CurrentResult.Unavailable
         repeat(3){
             kotlinx.coroutines.delay(35)
-            val next=once(nav,page,false)?:return emptyList()
-            if(prior.settledWith(next)&&next.points.isNotEmpty()){
-                android.util.Log.d("QuietNarration","actual viewport start x=${next.offset} y=${next.verticalOffset} w=${next.viewportWidth} h=${next.viewportHeight}")
-                return next.points
+            val next=once(nav,page,false)?:return CurrentResult.Unavailable
+            when(val result=classify(prior,next)){
+                is CurrentResult.Found->{
+                    android.util.Log.d("QuietNarration","actual viewport start x=${next.offset} y=${next.verticalOffset} w=${next.viewportWidth} h=${next.viewportHeight}")
+                    return result
+                }
+                CurrentResult.Empty->return result
+                CurrentResult.Unavailable->Unit
             }
             prior=next
         }
-        return emptyList()
+        return CurrentResult.Unavailable
     }
+    suspend fun current(nav:EpubNavigatorFragment,page:Int):List<PageSpeechBoundary> =
+        (currentResult(nav,page) as? CurrentResult.Found)?.points.orEmpty()
     suspend fun read(nav:EpubNavigatorFragment,page:Int):List<PageSpeechBoundary>{
         var prior=once(nav,page)?:return emptyList()
         // Real pagination callbacks and touch animations can precede settled WebView

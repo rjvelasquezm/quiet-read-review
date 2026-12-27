@@ -162,6 +162,54 @@ def check_inline_notes(browser):
  assert p["quote"]=="The next ordinary paragraph",p
  print("inline notes and split inline word",p["quote"])
  page.close()
+
+def check_review_markup(browser):
+ # Assertions use rendered content and independent authored expected start;
+ # the original review's intentionally bad quotes are not supplied as inputs.
+ cases=[
+  ('heading','<h2>Chapter One<br/>The Boy at the Gate</h2><p>Text follows here.</p>',"Chapter One"),
+  ('short line','<h2>I<br/>The Boy at the Gate</h2><p>Text follows here.</p>',"I"),
+  ('verse','<p>Nevermore.<br/>And the raven, never flitting,<br/>still is sitting</p>',"Nevermore."),
+  ('scene break','<p>* * *</p><p>He woke before the bell had finished ringing.</p>',"He woke before the"),
+  ('language','<p><i lang="fr" xml:lang="fr">Bonjour,</i> said the old man, and closed the door.</p>',"Bonjour,"),
+  ('drop cap','<p><span style="float:left;font-size:3em">T</span>he traveler arrived at dawn.</p>',"The traveler arrived at"),
+  ('image only','<div style="height:1000px"><img alt="Cover" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" style="width:300px;height:500px"/></div><p>Readable prose follows the image.</p>',None)
+ ]
+ failures=[]
+ for name,markup,expected in cases:
+  page=vertical_fixture(browser,markup)
+  result=snapshot(page);points=result["points"]
+  got=points[0]["quote"] if points else None
+  print("review markup",name,repr(got))
+  if got!=expected: failures.append((name,expected,got))
+  if expected is None:
+   assert not result["readableIntersection"],result
+  else:
+   assert result["readableIntersection"],result
+   assert verify_visible(page,expected,points[0]["selector"]) is True,(name,points)
+   assert points[0]["startFromResourceBeginning"]==(name in ("heading","short line","verse")),points
+  if name=="image only":
+   # The next readable word is physically out of the first viewport.
+   assert page.evaluate("document.querySelector('p').getBoundingClientRect().top")>=760
+   page.evaluate("window.scrollTo(0,document.scrollingElement.scrollHeight)")
+   assert snapshot(page)["points"][0]["quote"]=="Readable prose follows the"
+  page.close()
+ assert not failures,failures
+ # No fully visible word, but visible letters remain: not an empty page.
+ page=vertical_fixture(browser,"<p id='wide'>UnbreakableOversizedWord</p>",
+     "#wide{font-size:200px!important;white-space:nowrap!important}")
+ clipped=snapshot(page)
+ assert not clipped["points"] and clipped["readableIntersection"],clipped
+ page.close()
+ # Later multi-line block must retain a scoped selector, not force a full
+ # resource scan. Place its first line at the physical viewport top.
+ page=vertical_fixture(browser,"<p>Earlier authored text.</p>"*30+
+     "<h2 id='later'>Chapter Two<br/>Another Line</h2>"+"<p>Following text.</p>"*25)
+ align_target(page,"#later","Chapter")
+ later=snapshot(page)["points"][0]
+ assert later["quote"]=="Chapter Two" and not later["startFromResourceBeginning"],later
+ page.close()
+
 with sync_playwright() as p:
  bundled=root/"host-cft/chrome-headless-shell-linux64/chrome-headless-shell"
  executable=str(bundled) if bundled.exists() else shutil.which("chromium")
@@ -172,5 +220,6 @@ with sync_playwright() as p:
  check_late_chapter(browser)
  check_long_node(browser)
  check_inline_notes(browser)
+ check_review_markup(browser)
  browser.close()
  print("PASS vertical and paginated viewport geometry, long chapter and long-node offsets, explicit inline note boundaries and split inline text")

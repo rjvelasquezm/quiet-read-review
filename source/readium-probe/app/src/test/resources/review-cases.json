@@ -1,0 +1,73 @@
+[
+ {
+  "n": "heading with <br/>",
+  "h": "<h2>Chapter One<br/>The Boy at the Gate</h2><p>Text follows here in the paragraph.</p>",
+  "pt": {
+   "page": 0,
+   "quote": "Chapter OneThe Boy at",
+   "before": "",
+   "after": " the Gate",
+   "selector": "body > h2:nth-of-type(1)"
+  }
+ },
+ {
+  "n": "heading <br/>, no space, short",
+  "h": "<h2>I<br/>The Boy at the Gate</h2><p>Text follows here.</p>",
+  "pt": {
+   "page": 0,
+   "quote": "IThe Boy at the",
+   "before": "",
+   "after": " Gate",
+   "selector": "body > h2:nth-of-type(1)"
+  }
+ },
+ {
+  "n": "verse, short first line",
+  "h": "<p>Nevermore.<br/>\nAnd the raven, never flitting,<br/>\nstill is sitting</p>",
+  "pt": {
+   "page": 0,
+   "quote": "Nevermore.\nAnd the raven,",
+   "before": "",
+   "after": " never flitting,\nstill is sitting",
+   "selector": "body > p:nth-of-type(1)"
+  }
+ },
+ {
+  "n": "scene break first on page",
+  "h": "<p class=\"c\">* * *</p><p>He woke before the bell had finished ringing.</p>",
+  "pt": {
+   "page": 0,
+   "quote": "* * *",
+   "before": "",
+   "after": "",
+   "selector": "body > p:nth-of-type(1)"
+  }
+ },
+ {
+  "n": "image-only page",
+  "h": "<div><img alt=\"Cover\" src=\"data:image/gif;base64,R0lGODlhAQABAAAAACw=\" style=\"width:300px;height:500px\"/></div>",
+  "pt": null
+ },
+ {
+  "n": "foreign-language span",
+  "h": "<p><i lang=\"fr\" xml:lang=\"fr\">Bonjour,</i> said the old man, and closed the door.</p>",
+  "pt": {
+   "page": 0,
+   "quote": "Bonjour, said the old",
+   "before": "",
+   "after": " man, and closed the door.",
+   "selector": "body > p:nth-of-type(1)"
+  }
+ },
+ {
+  "n": "drop cap",
+  "h": "<p><span style=\"float:left;font-size:3em\">T</span>he traveler arrived at dawn.</p>",
+  "pt": {
+   "page": 0,
+   "quote": "The traveler arrived at",
+   "before": "",
+   "after": " dawn.",
+   "selector": "body > p:nth-of-type(1)"
+  }
+ }
+]
