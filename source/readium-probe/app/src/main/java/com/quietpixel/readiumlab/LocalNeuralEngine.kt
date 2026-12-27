@@ -51,13 +51,13 @@ class LocalEditor(initial: LocalPreferences) : PreferencesEditor<LocalPreference
 }
 
 @OptIn(ExperimentalReadiumApi::class)
-internal class LocalNeuralProvider(private val context: Context, private val permitAudio: () -> Boolean, private val onCompleted:(String)->Unit={}, private val pageStart:PageSpeechBoundary?=null, private val visibleBoundaries:List<PageSpeechBoundary> = emptyList(),private val contextCache:ContextAudioCache?=null,private val bookId:String?=null,private val warmVoice:SerializedNarrationResource<SupertonicNarrator>?=null) :
+internal class LocalNeuralProvider(private val context: Context, private val permitAudio: () -> Boolean, private val onCompleted:(String)->Unit={}, private val pageStart:PageSpeechBoundary?=null, private val visibleBoundaries:List<PageSpeechBoundary> = emptyList(),private val contextCache:ContextAudioCache?=null,private val bookId:String?=null,private val warmVoice:SerializedNarrationResource<SupertonicNarrator>?=null,private val alignment:AsyncSpeechAlignment?=null) :
     TtsEngineProvider<LocalSettings, LocalPreferences, LocalEditor, LocalError, LocalVoice> {
     internal var engine:LocalNeuralEngine?=null
         private set
     override suspend fun createEngine(publication: Publication, initialPreferences: LocalPreferences):
         Try<LocalNeuralEngine, Error> =
-        Try.success(LocalNeuralEngine(context.applicationContext, initialPreferences, permitAudio,onCompleted, initialPage=pageStart,initialBoundaries=visibleBoundaries,contextCache=contextCache,cacheBookId=bookId,warmVoice=warmVoice).also{engine=it})
+        Try.success(LocalNeuralEngine(context.applicationContext, initialPreferences, permitAudio,onCompleted, initialPage=pageStart,initialBoundaries=visibleBoundaries,contextCache=contextCache,cacheBookId=bookId,warmVoice=warmVoice,alignment=alignment).also{engine=it})
     override fun createPreferencesEditor(publication: Publication, initialPreferences: LocalPreferences) =
         LocalEditor(initialPreferences)
     override fun createEmptyPreferences() = LocalPreferences()
@@ -86,7 +86,7 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
     private val synthesisPort:LocalClipSynthesis?=null,
     private val outputFactory:LocalPcmOutputFactory=AndroidPcmOutputFactory,
     private val worker:ExecutorService=Executors.newSingleThreadExecutor(),
-    private val lookaheadDepth:Int=2, private val contextualSpeech:Boolean=synthesisPort==null, initialPage:PageSpeechBoundary?=null,initialBoundaries:List<PageSpeechBoundary> = emptyList(),private val contextCache:ContextAudioCache?=null,private val cacheBookId:String?=null,private val warmVoice:SerializedNarrationResource<SupertonicNarrator>?=null) :
+    private val lookaheadDepth:Int=2, private val contextualSpeech:Boolean=synthesisPort==null, initialPage:PageSpeechBoundary?=null,initialBoundaries:List<PageSpeechBoundary> = emptyList(),private val contextCache:ContextAudioCache?=null,private val cacheBookId:String?=null,private val warmVoice:SerializedNarrationResource<SupertonicNarrator>?=null,private val alignment:AsyncSpeechAlignment?=null) :
     TtsEngine<LocalSettings, LocalPreferences, LocalError, LocalVoice> {
     private val main = Handler(Looper.getMainLooper())
     private var narrator: SupertonicNarrator? = null // worker only
@@ -210,8 +210,8 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
             maybeWarm(r)
         }
     }
-    private fun synthesize(text:String,lang:String,speed:Float,speaker:Int,backend:LocalBackend,canceled:AtomicBoolean):SupertonicNarrator.Clip?=
-        if(synthesisPort!=null)synthesisPort.synthesize(text,lang,speed,speaker,backend,canceled)
+    private fun synthesize(text:String,lang:String,speed:Float,speaker:Int,backend:LocalBackend,canceled:AtomicBoolean,markOffset:Int=0):SupertonicNarrator.Clip?{
+        val clip=(if(synthesisPort!=null)synthesisPort.synthesize(text,lang,speed,speaker,backend,canceled)
         else if(backend==LocalBackend.DEVICE_OFFLINE){
             if(deviceVoice==null)deviceVoice=DeviceOfflineVoice(context)
             deviceVoice!!.synthesize(text,lang,speed,canceled)
@@ -220,7 +220,16 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
         }else{
             if(narrator==null)narrator=SupertonicNarrator(context.assets)
             narrator!!.speakSentence(text,lang,speaker,speed,canceled)
-        }
+        }) ?: return null
+        if(canceled.get())return null
+        val result=if(markOffset==0)clip else SupertonicNarrator.Clip(clip.samples,clip.sampleRate,
+            clip.marks.map{m->SpeechAlignment.Mark(m.start()+markOffset,m.end()+markOffset,m.frame())})
+        // Do not block the synthesis worker on any Whisper work. Marks are
+        // published to this exact PCM clip, and observed only during playback.
+        if(backend==LocalBackend.BUNDLED)
+            alignment?.submit(text,result,lang,canceled,markOffset)
+        return result
+    }
     private fun maybeWarm(r:Request,beforeStart:Boolean=false,after:(()->Unit)?=null):Boolean{
         if(!valid(r)||!r.pipeline.allRemainingReady||r.forecastScheduled||(!beforeStart&&audio==null)||pending.isNotEmpty())return false
         val key=r.nextForecast?:return false
@@ -282,9 +291,9 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
                             Log.d("QuietNarration","contextual seek t="+SystemClock.elapsedRealtime()+" exactFrame=true")
                             contextual
                         }else{
-                            val suffix=synthesize(text.substring(relative),r.language,r.speed,r.speaker,r.backend,r.canceled)
+                            val suffix=synthesize(text.substring(relative),r.language,r.speed,r.speaker,r.backend,r.canceled,relative)
                             Log.d("QuietNarration","direct exact suffix t="+SystemClock.elapsedRealtime())
-                            suffix?.let{SupertonicNarrator.Clip(it.samples,it.sampleRate,it.marks.map{m->SpeechAlignment.Mark(m.start()+relative,m.end()+relative,m.frame())})}
+                            suffix
                         }
                     }else{
                         clip=clip?:synthesize(text,r.language,r.speed,r.speaker,r.backend,r.canceled)
@@ -369,6 +378,7 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
             var rangeEmitted=false
             var lastRangeStart=-1
             var lastPoints:List<PageSpeechBoundary>?=null
+            var lastMarks:List<SpeechAlignment.Mark>?=null
             var alignedEvents:List<AlignedSpeechRanges.Event> = emptyList()
             val clipStart=if(index==0)maxOf(s.start(),r.seekOffset) else s.start()
             fun stillCurrent()=valid(r)&&audio===track&&r.pipeline.isPlaying(index)
@@ -397,9 +407,10 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
                             rangeEmitted=true
                             Log.d("QuietNarration","first t="+SystemClock.elapsedRealtime()+" segment=$index ms="+(SystemClock.elapsedRealtime()-playStarted)+" queued="+pump.queued())
                         }
-                        if(r.contextual&&clip.marks.isNotEmpty()&&lastPoints!==pageBoundaries){
-                            lastPoints=pageBoundaries
-                            alignedEvents=AlignedSpeechRanges.events(r.text,s,clip.marks,pageBoundaries,clipStart)
+                        val marks=clip.marks
+                        if(r.contextual&&marks.isNotEmpty()&&(lastPoints!==pageBoundaries||lastMarks!==marks)){
+                            lastPoints=pageBoundaries;lastMarks=marks
+                            alignedEvents=AlignedSpeechRanges.events(r.text,s,marks,pageBoundaries,clipStart)
                             val matched=pageBoundaries.mapNotNull{b->PageSpeechMatch.find(r.text,b)?.let{b.page to it}}
                             Log.d("QuietNarration","page alignment points="+pageBoundaries.map{it.page}+" matched="+matched+" mapped="+alignedEvents.mapNotNull{it.page?.let{p->p to it.start}})
                         }

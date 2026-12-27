@@ -54,7 +54,7 @@ class SegmentLookaheadRuntimeTest{
         override fun pause(){live=false}
         override fun release(){released=true;live=false}
     }
-    private class Rig(private val failSynthesisAt:Int?=null, initial:LocalPreferences=LocalPreferences(),depth:Int=1, initialPage:PageSpeechBoundary?=null,points:List<PageSpeechBoundary> = emptyList(),contextual:Boolean=false,clipFactory:((String)->SupertonicNarrator.Clip)?=null,cache:ContextAudioCache?=null):AutoCloseable{
+    private class Rig(private val failSynthesisAt:Int?=null, initial:LocalPreferences=LocalPreferences(),depth:Int=1, initialPage:PageSpeechBoundary?=null,points:List<PageSpeechBoundary> = emptyList(),contextual:Boolean=false,clipFactory:((String)->SupertonicNarrator.Clip)?=null,cache:ContextAudioCache?=null,alignment:AsyncSpeechAlignment?=null):AutoCloseable{
         val worker=ManualWorker()
         val outputs=mutableListOf<Output>()
         val synthesized=mutableListOf<String>()
@@ -73,7 +73,7 @@ class SegmentLookaheadRuntimeTest{
             },LocalPcmOutputFactory{rate->
                 assertEquals(44100,rate)
                 Output().also{outputs.add(it)}
-            },worker,depth,contextualSpeech=contextual,initialPage=initialPage,initialBoundaries=points,contextCache=cache,cacheBookId="test-book")
+            },worker,depth,contextualSpeech=contextual,initialPage=initialPage,initialBoundaries=points,contextCache=cache,cacheBookId="test-book",alignment=alignment)
         init{
             engine.setListener(object:TtsEngine.Listener<LocalError>{
                 override fun onStart(requestId:TtsEngine.RequestId){events.add("start:${requestId.value}");startHook()}
@@ -482,4 +482,44 @@ class SegmentLookaheadRuntimeTest{
             assertTrue(r.proofs.isEmpty())
         }
     }
+    @Test fun coldListenWritesPcmBeforeBlockedTimingModelAndSeekDropsOldMarks(){
+        val entered=java.util.concurrent.CountDownLatch(1)
+        val unblocked=java.util.concurrent.CountDownLatch(1)
+        val first=SupertonicNarrator.Clip(ShortArray(50){1000},44100)
+        val second=SupertonicNarrator.Clip(ShortArray(50){2000},44100)
+        val calls=java.util.concurrent.atomic.AtomicInteger()
+        val alignment=AsyncSpeechAlignment{
+            object:AsyncSpeechAlignment.AlignmentBackend{
+                override fun align(text:String,samples:ShortArray,rate:Int,language:String,canceled:java.util.concurrent.atomic.AtomicBoolean):List<SpeechAlignment.Mark>{
+                    if(calls.incrementAndGet()==1){entered.countDown();unblocked.await(5,TimeUnit.SECONDS)}
+                    return listOf(SpeechAlignment.Mark(0,text.length,0))
+                }
+                override fun close(){}
+            }
+        }
+        try{
+            Rig(contextual=true,clipFactory={if(it.startsWith("Old"))first else second},alignment=alignment).use{r->
+                r.speak("old","Old audio sentence.")
+                r.runWorker()
+                assertTrue(entered.await(3,TimeUnit.SECONDS))
+                val track=r.outputs.single()
+                assertTrue(track.playing);assertEquals(50,track.written)
+                assertTrue(first.marks.isEmpty())
+                r.moveHead(track,1)
+                assertTrue(r.events.any{it=="start:old"})
+                r.engine.stop() // pause/seek tears down the old route while decode is blocked
+                shadowOf(Looper.getMainLooper()).idle()
+                assertTrue(track.released)
+                r.speak("new","New selected page.")
+                r.runWorker()
+                val next=r.outputs.last()
+                assertTrue(next.playing);assertEquals(50,next.written)
+                r.moveHead(next,1)
+                assertTrue(r.events.any{it=="start:new"})
+                unblocked.countDown()
+                assertTrue(first.marks.isEmpty())
+            }
+        }finally{unblocked.countDown();alignment.close()}
+    }
+
 }

@@ -51,4 +51,30 @@ class SerializedNarrationResourceTest {
         }finally{released.countDown();callers.shutdownNow();warm.close()}
         assertTrue(closed.await(5,TimeUnit.SECONDS))
     }
+    @Test fun rapidCanceledPrewarmAndSeeksShareOnlyNecessaryNativeInitialization(){
+        val constructing=CountDownLatch(1);val allow=CountDownLatch(1);val closed=CountDownLatch(1)
+        val creates=AtomicInteger();val speculativeCalls=AtomicInteger()
+        val voice=SerializedNarrationResource(create={
+            creates.incrementAndGet();constructing.countDown();assertTrue(allow.await(5,TimeUnit.SECONDS));Resource(closed)
+        })
+        val callers=Executors.newFixedThreadPool(5)
+        val prewarm=AtomicBoolean(false)
+        try{
+            val warming=callers.submit<Int?>{voice.use(prewarm){speculativeCalls.incrementAndGet()}}
+            assertTrue(constructing.await(3,TimeUnit.SECONDS))
+            prewarm.set(true) // pause while native initialization is underway
+            val paused=AtomicBoolean(false);val sought=AtomicBoolean(false)
+            val old=callers.submit<Int?>{voice.use(paused){speculativeCalls.incrementAndGet()}}
+            paused.set(true)
+            val oldSeek=callers.submit<Int?>{voice.use(sought){speculativeCalls.incrementAndGet()}}
+            sought.set(true)
+            val selected=callers.submit<Int?>{voice.use(AtomicBoolean(false)){42}}
+            allow.countDown()
+            assertNull(warming.get(5,TimeUnit.SECONDS));assertNull(old.get(5,TimeUnit.SECONDS))
+            assertNull(oldSeek.get(5,TimeUnit.SECONDS));assertEquals(42,selected.get(5,TimeUnit.SECONDS))
+            assertEquals(1,creates.get());assertEquals(0,speculativeCalls.get())
+        }finally{allow.countDown();callers.shutdownNow();voice.close()}
+        assertTrue(closed.await(5,TimeUnit.SECONDS))
+    }
+
 }

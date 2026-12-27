@@ -9,7 +9,7 @@ import com.k2fsa.sherpa.onnx.*;
 /** Local, worker-confined timing model. Feeds only the exact synthesized PCM.
  * Never reads microphone audio, calls the network, modifies publication text,
  * or substitutes recognition text for narration. */
-final class LocalSpeechAligner implements AutoCloseable {
+final class LocalSpeechAligner implements AsyncSpeechAlignment.AlignmentBackend {
     private static final String MODEL="quiet-alignment-whisper-tiny/";
     private final AssetManager assets;
     private OfflineRecognizer recognizer;
@@ -30,11 +30,7 @@ final class LocalSpeechAligner implements AutoCloseable {
         var config=new OfflineRecognizerConfig();config.setModelConfig(model);
         recognizer=new OfflineRecognizer(assets,config);activeLanguage=language;return true;
     }
-    void warm(String language){
-        if(!language.equals("en")&&!language.equals("es"))return;
-        try{ensure(language);}catch(Exception|LinkageError e){close();}
-    }
-    List<SpeechAlignment.Mark> align(String source,short[] samples,int rate,String language,AtomicBoolean canceled){
+    @Override public List<SpeechAlignment.Mark> align(String source,short[] samples,int rate,String language,AtomicBoolean canceled){
         if(canceled.get()||samples.length<rate/4||samples.length>rate*29L||!language.equals("en")&&!language.equals("es"))return List.of();
         try{
             if(!ensure(language)||canceled.get())return List.of();

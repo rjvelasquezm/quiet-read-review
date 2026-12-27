@@ -53,8 +53,10 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
     private var provider:LocalNeuralProvider?=null
     private val contextCache=ContextAudioCache()
     private val warmVoice=lazy{SerializedNarrationResource(create={SupertonicNarrator(applicationContext.assets)})}
+    private val timing=lazy{AsyncSpeechAlignment{LocalSpeechAligner(applicationContext.assets)}}
     private var pendingManual:PageSpeechBoundary?=null
     private var prewarmJob:Job?=null
+    private var prewarmCancel:java.util.concurrent.atomic.AtomicBoolean?=null
     private var visiblePoints:List<PageSpeechBoundary> = emptyList()
     private var pointsBook:String?=null
     private var session:MediaSession?=null
@@ -96,12 +98,13 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
             if(destroyed||prewarmJob?.isActive==true||warmVoice.isInitialized())return
             val config=NarrationSettings.load(applicationContext)
             if(config.backend!=LocalBackend.BUNDLED)return
+            val canceled=java.util.concurrent.atomic.AtomicBoolean(false)
+            prewarmCancel=canceled
             prewarmJob=scope.launch(Dispatchers.IO){
-                val canceled=java.util.concurrent.atomic.AtomicBoolean(false)
-                runCatching{warmVoice.value.use(canceled){voice->
-                    voice.warmAlignment(config.language.code?:"en")
-                    true
-                }}
+                // Load only the TTS model. Native init is not interruptible;
+                // cancellation drops queued operations and never schedules Whisper.
+                try{runInterruptible{warmVoice.value.use(canceled){true}}}
+                catch(e:CancellationException){throw e}catch(_:Exception){}catch(_:LinkageError){}
             }
         }
         internal fun visiblePages(bookId:String,points:List<PageSpeechBoundary>){
@@ -109,6 +112,7 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
             if(mutable.value.bookId==bookId)provider?.engine?.setPageBoundaries(visiblePoints)
         }
         internal fun freezeForPageSeek(bookId:String){
+            cancelPrewarm()
             val state=mutable.value
             if(state.bookId!=bookId)return
             // Stop the old audible owner immediately but retain book identity
@@ -148,6 +152,7 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
         fun previous(){lastAudibleSignal=SystemClock.elapsedRealtime();voice?.skipToPreviousUtterance()}
         fun next(){lastAudibleSignal=SystemClock.elapsedRealtime();voice?.skipToNextUtterance()}
         fun seek(bookId:String,anchor:Locator) {
+            cancelPrewarm()
             pendingManual=null
             if(mutable.value.bookId!=bookId)return
             lastAudibleSignal=SystemClock.elapsedRealtime()
@@ -234,7 +239,7 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
                         val state=mutable.value
                         if(route.owns(ticket)&&state.bookId==bookId)
                             recorder.offer(completed,state.utterance,state.phase==Phase.PLAYING,state.audible)
-                    },pageStart=pageStart,visibleBoundaries=if(pointsBook==bookId)visiblePoints else emptyList(),contextCache=contextCache,bookId=bookId,warmVoice=warmVoice.value)
+                    },pageStart=pageStart,visibleBoundaries=if(pointsBook==bookId)visiblePoints else emptyList(),contextCache=contextCache,bookId=bookId,warmVoice=warmVoice.value,alignment=timing.value)
                 val factory=TtsNavigatorFactory(application,publication,tokenizerFactory={NarrationPassageTokenizer(it)},ttsEngineProvider=provider)
                     ?: error("No text content for narration.")
                 val navigator=factory.createNavigator(this@NarrationService,anchor,NarrationSettings.load(applicationContext).preferences()).getOrElse { error(it.message) }
@@ -334,6 +339,7 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
         }
     }
     private fun pauseNow(){
+        cancelPrewarm()
         if(mutable.value.phase==Phase.PREPARING&&voice==null){
             finishSession(Phase.PAUSED,"Paused",true); return
         }
@@ -447,7 +453,12 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
         wakeJob?.cancel();wakeJob=null
         wakeLock?.let { if(it.isHeld)it.release() }
     }
+    private fun cancelPrewarm(){
+        prewarmCancel?.set(true);prewarmCancel=null
+        prewarmJob?.cancel();prewarmJob=null
+    }
     private fun disposeVoice(){
+        cancelPrewarm()
         releaseFocus()
         clearSleepTimer()
         route.invalidate()
@@ -475,7 +486,7 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
     override fun onStopRequested(){scope.launch{finishSession(Phase.PAUSED,"Paused by media controls",true)}}
     override fun onTaskRemoved(rootIntent:Intent?){finishSession(Phase.IDLE,"Stopped",true)}
     override fun onDestroy(){
-        contextCache.clear();destroyed=true;disposeVoice();if(warmVoice.isInitialized())warmVoice.value.close();scope.cancel();ServiceCompat.stopForeground(this,ServiceCompat.STOP_FOREGROUND_REMOVE);super.onDestroy()}
+        contextCache.clear();destroyed=true;disposeVoice();if(warmVoice.isInitialized())warmVoice.value.close();if(timing.isInitialized())timing.value.close();scope.cancel();ServiceCompat.stopForeground(this,ServiceCompat.STOP_FOREGROUND_REMOVE);super.onDestroy()}
     companion object {
         const val ACTION_BIND="com.quietpixel.readiumlab.BIND_AUDIO"
         private const val ACTION_KEEP_ALIVE="com.quietpixel.readiumlab.KEEP_AUDIO"
