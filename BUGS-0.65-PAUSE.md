@@ -1,8 +1,8 @@
-# 0.65: fix these three before the Pixel test
+# 0.65: fix the first three before the Pixel test
 
 Found by reviewing `review-fixes-0.65` at `8989ce1`. The tests in `PauseRouteTest.kt` on this branch fail today and should pass when each bug is fixed. `rebuiltRouteResumesMidPassage` is a control and already passes.
 
-Please work only in the files listed here. `claude/return-0.66` is changing `MainActivity.kt`, `NanoReadingLink.kt` and `ContinueReadingPortal.kt` at the same time.
+Please work only in the files listed here. `claude/return-0.66` has changed `MainActivity.kt`, `NanoReadingLink.kt`, `BookmarkPlace.kt` and one line of `FixtureStore.kt`.
 
 ## 1. An ordinary pause tears down narration
 - **Where:** `NarrationService.pauseNow()` and the `!it.playWhenReady` branch of the playback collector. Both call `finishSession(...)`. Introduced in `3aa11a3`; 0.64 kept the navigator.
@@ -24,6 +24,12 @@ Please work only in the files listed here. `claude/return-0.66` is changing `Mai
 - **Effect:** going back or resuming synthesizes the same speech again.
 - **Suggested fix:** accept clips without marks. When a cached clip is reused and still has none, submit it for alignment again, because a cancelled request never publishes its marks. Allow for the marks in the size count.
 - **Test:** `replayCacheKeepsAudioWhoseMarksArriveLater`
+
+## 4. A test can hang forever
+- **Where:** `BookAdoptionRuntimeTest`, when it runs after `AppearanceRuntimeTest` in the same process. Seen once in two completed-startup repeats on 0.65 of `AndroidAudioStreamRuntimeTest`, `AppearanceRuntimeTest`, `BookAdoptionRuntimeTest`.
+- **Effect:** the test run never ends. The main thread waits in `runBlocking` while the background workers are idle.
+- **Likely cause (not confirmed):** a coroutine from the earlier test's activity still holds one of the shared `FixtureStore` locks.
+- **Workaround:** run with `forkEvery = 1`. Give the blocking test a timeout either way.
 
 ## Then, on the Pixel
 Check by ear and eye: time from Listen to the first word; pause and resume from the app, lock screen and headset; ten minutes of automatic page turns in English and in Spanish. Spanish is the largest unknown: an earlier host check with a close copy of the alignment model found word timings for only 24-49% of Spanish words.
