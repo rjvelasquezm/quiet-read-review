@@ -1,0 +1,10 @@
+--- a/MainActivity.kt
++++ b/MainActivity.kt
+@@ -2644,6 +2644,7 @@
+         // A swipe can begin while a WebView query is suspended. Recheck ownership
+         // before any page jump, not merely after it has already moved the page.
+         if(mode!=1||!follow||manualTurn.pending()||visual!==v||audio.audible!=locator)return
++        println("REVIEW FOLLOW visiblePage="+page?.index+" audible='"+locator.text.highlight+"' nextPage="+nextPage+" alreadyHere="+alreadyHere+" => "+(if(nextPage)"goForward" else if(alreadyHere)"DO NOTHING" else "go(audible)"))
+         val accepted=when{nextPage->v.goForward(false);alreadyHere->true;else->v.go(start,false)}
+         android.util.Log.d("QuietNarration","follow request t="+android.os.SystemClock.elapsedRealtime()+" accepted="+accepted)
+         if(!accepted)return
