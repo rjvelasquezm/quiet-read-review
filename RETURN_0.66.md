@@ -44,7 +44,7 @@ one line in `FixtureStore.kt`.
 
 ## Tests
 
-260 app tests: 256 pass, including 25 new ones. The 4 failures are the WordNet dictionary tests, whose data file is not in Git;
+260 app tests: 256 pass, including 24 new ones. The 4 failures are the WordNet dictionary tests, whose data file is not in Git;
 they fail the same way on 0.65 in this checkout.
 
 `BookAdoptionRuntimeTest` sometimes hangs after `AppearanceRuntimeTest` in the same process. Untouched 0.65 does
