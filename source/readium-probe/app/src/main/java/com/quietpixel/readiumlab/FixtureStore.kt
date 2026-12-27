@@ -54,6 +54,7 @@ object FixtureStore {
     private val shelfMutable=MutableStateFlow<List<Book>>(emptyList())
     val shelf:StateFlow<List<Book>> = shelfMutable
     private val records=mutableMapOf<String,Record>()
+    private val cursorAuthority=CursorAuthority()
     private lateinit var libraryDir:File
     private var sampleId:String?=null
     private var initialized=false
@@ -221,8 +222,23 @@ object FixtureStore {
             shelfMutable.value=(shelfMutable.value+result.book).sortedWith(compareBy<Book>{!it.sample}.thenBy{it.title.lowercase()}.thenBy{it.id})
         result
     }
+    internal fun claimNarrationCursor(bookId:String):CursorAuthority.Ticket{
+        check(Looper.myLooper()==Looper.getMainLooper())
+        return cursorAuthority.begin(bookId)
+    }
+    internal fun releaseNarrationCursor(ticket:CursorAuthority.Ticket?){
+        check(Looper.myLooper()==Looper.getMainLooper())
+        cursorAuthority.release(ticket)
+    }
+    internal fun positionFromNarration(ticket:CursorAuthority.Ticket,anchor:Locator){
+        check(Looper.myLooper()==Looper.getMainLooper())
+        if(cursorAuthority.owns(ticket))writePosition(ticket.bookId,anchor)
+    }
     fun position(bookId:String,anchor:Locator){
         check(Looper.myLooper()==Looper.getMainLooper())
+        if(cursorAuthority.allowsVisual(bookId))writePosition(bookId,anchor)
+    }
+    private fun writePosition(bookId:String,anchor:Locator){
         val r=records[bookId]?:return // Never route a late callback to another edition.
         val old=r.state
         if(r.transferring){

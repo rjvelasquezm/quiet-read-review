@@ -59,6 +59,7 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
     private var prewarmCancel:java.util.concurrent.atomic.AtomicBoolean?=null
     private var visiblePoints:List<PageSpeechBoundary> = emptyList()
     private var pointsBook:String?=null
+    private var cursorTicket:CursorAuthority.Ticket?=null
     private var session:MediaSession?=null
     private var preparation:Job?=null
     private var locations:Job?=null
@@ -107,6 +108,7 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
                 catch(e:CancellationException){throw e}catch(_:Exception){}catch(_:LinkageError){}
             }
         }
+        internal fun cancelVoicePrewarm(){cancelPrewarm()}
         internal fun visiblePages(bookId:String,points:List<PageSpeechBoundary>){
             pointsBook=bookId;visiblePoints=points.toList()
             if(mutable.value.bookId==bookId)provider?.engine?.setPageBoundaries(visiblePoints)
@@ -117,22 +119,22 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
             if(state.bookId!=bookId)return
             // Stop the old audible owner immediately but retain book identity
             // while the real target viewport is being measured.
-            if(voice==null){
-                disposeVoice()
-                mutable.value=state.copy(phase=Phase.PAUSED,detail="Moving to selected page")
-            }else{
-                releaseFocus();voice?.pause();releaseWake()
-                mutable.value=state.copy(phase=Phase.PAUSED,detail="Moving to selected page")
-            }
+            // Retire the route at page commit. No late SDK location or old
+            // playback callback can overwrite the selected viewport.
+            disposeVoice()
+            mutable.value=state.copy(phase=Phase.PAUSED,detail="Moving to selected page")
         }
         internal fun restartAtPage(bookId:String,anchor:Locator,point:PageSpeechBoundary?,points:List<PageSpeechBoundary>,resume:Boolean){
             if(mutable.value.bookId!=bookId)return
             // Invalidate the entire old route before any new audio can move the view.
             pointsBook=bookId;visiblePoints=points.toList()
             pendingManual=point
-            FixtureStore.position(bookId,anchor)
             if(resume){pendingManual=null;startFrom(bookId,anchor,point)}
-            else{finishSession(Phase.PAUSED,"At the selected page. Press Play.",true);mutable.value=ViewState(Phase.PAUSED,bookId=bookId,anchor=anchor,detail="At the selected page. Press Play.")}
+            else{
+                finishSession(Phase.PAUSED,"At the selected page. Press Play.",true)
+                FixtureStore.position(bookId,anchor)
+                mutable.value=ViewState(Phase.PAUSED,bookId=bookId,anchor=anchor,detail="At the selected page. Press Play.")
+            }
         }
         fun play() = resumeFromUi()
         fun pause() = pauseNow()
@@ -145,7 +147,7 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
         }
         fun stop():Locator? {
             pendingManual=null
-            val cursor=mutable.value.audible?:mutable.value.anchor
+            val cursor=mutable.value.anchor
             finishSession(Phase.IDLE,"Silent reading",true)
             return cursor
         }
@@ -156,18 +158,15 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
             pendingManual=null
             if(mutable.value.bookId!=bookId)return
             lastAudibleSignal=SystemClock.elapsedRealtime()
-            val v=voice
-            if(v==null){
-                val restart=mutable.value.phase==Phase.PREPARING
-                finishSession(Phase.IDLE,"Moved to bookmark",true)
+            // New navigation owns a new route, even for the same book.
+            // Reusing v.go() leaves an old location flow eligible to persist.
+            val restart=mutable.value.phase in setOf(Phase.PREPARING,Phase.PLAYING)
+            if(restart) startFrom(bookId,anchor)
+            else{
+                finishSession(Phase.PAUSED,"Moved to bookmark",true)
                 FixtureStore.position(bookId,anchor)
                 mutable.value=ViewState(Phase.PAUSED,bookId=bookId,anchor=anchor,detail="Moved to bookmark")
-                if(restart) startFrom(bookId,anchor)
-                return
             }
-            mutable.value=mutable.value.copy(anchor=anchor,audible=null,utterance="")
-            FixtureStore.position(bookId,anchor)
-            v.go(anchor)
         }
     }
 
@@ -225,6 +224,8 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
         if(!promote())return
         holdWake()
         val ticket=route.begin(bookId)
+        val cursor=FixtureStore.claimNarrationCursor(bookId).also{cursorTicket=it}
+        FixtureStore.positionFromNarration(cursor,anchor)
         val recorder=CompletedNarrationRecorder(applicationContext,scope,bookId){route.owns(ticket)&&!destroyed}
         narrationRecorder=recorder
         preparation=scope.launch {
@@ -281,10 +282,15 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
                             }
                         }
                         lastAudibleSignal=SystemClock.elapsedRealtime()
-                        FixtureStore.position(bookId,actual)
-                        mutable.value=mutable.value.copy(phase=Phase.PLAYING,audible=actual,utterance=loc.utterance,detail="Playing locally")
+                        if(cursorTicket!=cursor)return@collect
+                        FixtureStore.positionFromNarration(cursor,actual)
+                        // anchor is now canonical cursor (requested until real
+                        // audio, then actual). audible is only evidence of an
+                        // observed range; never a competing saved position.
+                        mutable.value=mutable.value.copy(phase=Phase.PLAYING,anchor=actual,audible=actual,utterance=loc.utterance,detail="Playing locally")
                     }
                 }
+                var playRequested=false
                 playback=scope.launch {
                     navigator.playback.collect {
                         if(!route.owns(ticket)||voice!==navigator)return@collect
@@ -296,8 +302,10 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
                             }
                             it.state is TtsNavigator.State.Ended -> finishSession(Phase.ENDED,"End of book",true)
                             !it.playWhenReady -> {
-                                releaseFocus();releaseWake()
-                                mutable.value=mutable.value.copy(phase=Phase.PAUSED,detail="Paused")
+                                // The initial observer may emit an idle player
+                                // before the explicit play invocation. Do not
+                                // mistake that for a media-control pause.
+                                if(playRequested)finishSession(Phase.PAUSED,"Paused",true)
                             }
                             else -> {
                                 if(!acquireFocus()){
@@ -315,6 +323,7 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
                 if(acquireFocus()&&route.owns(ticket)&&voice===navigator&&focusLease.allowed()){
                     // Audible start owns priority. Forecast only after real
                     // playback begins, never block an explicit Listen.
+                    playRequested=true
                     navigator.play()
                 }
                 else finishSession(Phase.ERROR,"Audio focus unavailable. Try again when other audio stops.",true)
@@ -334,17 +343,29 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
             holdWake();current.play()
         }else{
             val id=mutable.value.bookId?:return
-            val anchor=mutable.value.audible?:mutable.value.anchor?:FixtureStore.snapshot(id)?.locator
-            if(anchor!=null){val page=pendingManual;pendingManual=null;startFrom(id,anchor,page)}
+            val anchor=mutable.value.anchor?:FixtureStore.snapshot(id)?.locator
+            if(anchor!=null){
+                val page=pendingManual?:resumeBoundary(anchor)
+                pendingManual=null
+                startFrom(id,page?.locator(anchor)?:anchor,page)
+            }
         }
+    }
+    private fun resumeBoundary(anchor:Locator):PageSpeechBoundary?{
+        val leading=SpokenAnchor.leading(anchor)
+        val quote=leading.text.highlight?.trim()?.takeIf{it.isNotEmpty()}?:return null
+        val selector=leading.locations.otherLocations["cssSelector"] as? String ?: ""
+        return PageSpeechBoundary(0,quote,leading.text.before.orEmpty(),leading.text.after.orEmpty(),selector)
     }
     private fun pauseNow(){
         cancelPrewarm()
         if(mutable.value.phase==Phase.PREPARING&&voice==null){
             finishSession(Phase.PAUSED,"Paused",true); return
         }
-        releaseFocus();voice?.pause();releaseWake()
-        mutable.value=mutable.value.copy(phase=Phase.PAUSED,detail="Paused")
+        // Full invalidation retires any pending synthesis or late range.
+        // Foreground lifecycle is independent; explicit Play recreates from
+        // the canonical selected/audible cursor.
+        finishSession(Phase.PAUSED,"Paused",true)
     }
     private fun changeSleepTimer(minutes:Int?):Boolean{
         if(destroyed)return false
@@ -462,6 +483,7 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
         releaseFocus()
         clearSleepTimer()
         route.invalidate()
+        FixtureStore.releaseNarrationCursor(cursorTicket);cursorTicket=null
         narrationRecorder?.close();narrationRecorder=null
         preparation?.cancel();preparation=null
         locations?.cancel();locations=null

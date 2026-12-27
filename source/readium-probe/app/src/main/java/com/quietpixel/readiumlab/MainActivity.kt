@@ -243,12 +243,12 @@ open class MainActivity:FragmentActivity() {
     private fun stamp():ContextStamp?{
         val id=currentBookId?:return null
         return ContextStamp(contextFence.capture(id,bookTicket),visual,visual?.currentLocator?.value,
-            if(mode==0)null else audio.audible?:audio.anchor,mode)
+            if(mode==0)null else currentChapterCursor(),mode)
     }
     private fun still(stamp:ContextStamp?):Boolean{
         if(stamp==null||shelfOpen||contentsOpen||searchOpen||bookmarksOpen||notesOpen||!visible||isDestroyed||isFinishing||!contextFence.current(stamp.ticket,currentBookId,bookTicket)||
             stamp.nav!==visual||stamp.mode!=mode||stamp.cursor!=visual?.currentLocator?.value)return false
-        return stamp.audible==(if(mode==0)null else audio.audible?:audio.anchor)
+        return stamp.audible==(if(mode==0)null else currentChapterCursor())
     }
     private fun contextMoved(){
         bookmarkVisibleAnchor=null
@@ -281,7 +281,7 @@ open class MainActivity:FragmentActivity() {
                             openBook(it.bookId,preserveAudio=true)
                         return@collect
                     }
-                    if(active&&mode==0){mode=1;follow=true;silentPositionArmed=false}
+                    if(active&&mode==0&&!stopOnConnect){mode=1;follow=true;silentPositionArmed=false}
                     if(it.audible!=null){listening.text=it.audible.text.highlight?:it.utterance;showAudible()}
                     else {lastFollowed=null;listening.text=it.detail}
                     if(mode!=0)status.text=when(it.phase){
@@ -512,6 +512,7 @@ open class MainActivity:FragmentActivity() {
         visible=false;lastFollowed=null;followGesture.cancel();cancelManualTurn();stopShelfDisplay()
         ++userTicket;pending?.cancel();pending=null;pendingStart=null
         collector?.cancel();collector=null
+        port?.cancelVoicePrewarm()
         if(bound){unbindService(connection);bound=false}
         port=null
         super.onStop()
@@ -1867,9 +1868,13 @@ open class MainActivity:FragmentActivity() {
     }
     private fun currentChapterCursor():Locator?{
         val id=currentBookId
-        return if(mode!=0&&audio.bookId==id)audio.audible?:audio.anchor?:visual?.currentLocator?.value
-        else if(!silentPositionArmed)id?.let{FixtureStore.snapshot(it)?.locator}?:visual?.currentLocator?.value
-        else visual?.currentLocator?.value?:id?.let{FixtureStore.snapshot(it)?.locator}
+        val canonical=id?.let{FixtureStore.snapshot(it)?.locator}
+        // During narration the store is exclusively owned by the service
+        // route. SDK visual locator is a view observation, not a competing
+        // cursor. Only a user-armed silent gesture may prefer its visible
+        // position prior to debounce/commit.
+        return if(mode==0&&silentPositionArmed)visual?.currentLocator?.value?:canonical
+            else canonical?:visual?.currentLocator?.value
     }
     private fun openContents(){
         if(detourJob?.isActive==true)return
@@ -2225,8 +2230,7 @@ open class MainActivity:FragmentActivity() {
         ++userTicket;pending?.cancel();pending=null;pendingStart=null;silentPositionArmed=false
         cancelManualTurn();follow=true
         if(mode!=0&&control!=null&&audioState.bookId==id&&audioState.phase in listOf(NarrationService.Phase.PLAYING,NarrationService.Phase.PREPARING,NarrationService.Phase.PAUSED)){
-            audio=audio.copy(anchor=entry.locator,audible=null)
-            try{control.seek(id,entry.locator)}
+            try{control.seek(id,entry.locator);audio=control.state.value}
             catch(e:Exception){
                 runCatching{control.stop()}
                 mode=0;audio=NarrationService.ViewState()
@@ -2371,12 +2375,16 @@ open class MainActivity:FragmentActivity() {
         mode=0;silentPositionArmed=false;status.text=""
         val id=currentBookId
         val v=visual
+        val move=++moveSequence
+        val ticket=bookTicket
+        fun currentRoute()=id!=null&&v!=null&&currentBookId==id&&visual===v&&mode==0&&
+            visible&&moveSequence==move&&bookTicket==ticket
         lifecycleScope.launch{
-            if(id==null||v==null||currentBookId!=id||visual!==v)return@launch
+            if(!currentRoute()||id==null||v==null)return@launch
             v.applyDecorations(emptyList(),"spoken")
-            if(currentBookId!=id||visual!==v)return@launch
+            if(!currentRoute())return@launch
             val current=anchor?.takeIf{bookId==id}?:FixtureStore.snapshot(id)?.locator
-            if(current!=null){v.go(current,false);FixtureStore.position(id,current)}
+            if(current!=null&&currentRoute()&&v.go(current,false)&&currentRoute())FixtureStore.position(id,current)
         }
         updateControls()
     }
