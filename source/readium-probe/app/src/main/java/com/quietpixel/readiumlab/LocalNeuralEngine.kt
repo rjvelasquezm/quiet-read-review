@@ -57,7 +57,7 @@ internal class LocalNeuralProvider(private val context: Context, private val per
         private set
     override suspend fun createEngine(publication: Publication, initialPreferences: LocalPreferences):
         Try<LocalNeuralEngine, Error> =
-        Try.success(LocalNeuralEngine(context.applicationContext, initialPreferences, permitAudio,onCompleted, initialPage=pageStart,initialBoundaries=visibleBoundaries,contextCache=contextCache,cacheBookId=bookId,warmVoice=warmVoice,alignment=alignment,outputFactory=LocalPcmOutputDiagnostics.factory(bookId)).also{engine=it})
+        Try.success(LocalNeuralEngine(context.applicationContext, initialPreferences, permitAudio,onCompleted, initialPage=pageStart,initialBoundaries=visibleBoundaries,contextCache=contextCache,cacheBookId=bookId,warmVoice=warmVoice,alignment=alignment,outputFactory=LocalPcmOutputDiagnostics.factory(bookId),declaredBookLanguage=publication.metadata.languages.firstOrNull()?.let{runCatching{Language(it).locale.language}.getOrNull()}).also{engine=it})
     override fun createPreferencesEditor(publication: Publication, initialPreferences: LocalPreferences) =
         LocalEditor(initialPreferences)
     override fun createEmptyPreferences() = LocalPreferences()
@@ -78,7 +78,7 @@ internal fun interface LocalClipSynthesis{
  * Direct offline neural Readium engine. One worker owns JNI, one main-looper owner of
  * queues/AudioTrack/callbacks. Service owns audio focus, Readium adapter owns noisy events.
  * Sentence/phrase ranges are emitted ON PLAYBACK HEAD MOVEMENT; never during synthesis.
- * No word-level alignment is invented. A stopped utterance can replay from its start.
+ * No word-level alignment is invented. A resumed utterance starts from its last heard source range.
  */
 @OptIn(ExperimentalReadiumApi::class)
 class LocalNeuralEngine internal constructor(private val context: Context, initial: LocalPreferences,
@@ -86,7 +86,7 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
     private val synthesisPort:LocalClipSynthesis?=null,
     private val outputFactory:LocalPcmOutputFactory=AndroidPcmOutputFactory,
     private val worker:ExecutorService=Executors.newSingleThreadExecutor(),
-    private val lookaheadDepth:Int=2, private val contextualSpeech:Boolean=synthesisPort==null, initialPage:PageSpeechBoundary?=null,initialBoundaries:List<PageSpeechBoundary> = emptyList(),private val contextCache:ContextAudioCache?=null,private val cacheBookId:String?=null,private val warmVoice:SerializedNarrationResource<SupertonicNarrator>?=null,private val alignment:AsyncSpeechAlignment?=null,private val outputInitWorker:ExecutorService?=if(synthesisPort==null)Executors.newSingleThreadExecutor()else null) :
+    private val lookaheadDepth:Int=2, private val contextualSpeech:Boolean=synthesisPort==null, initialPage:PageSpeechBoundary?=null,initialBoundaries:List<PageSpeechBoundary> = emptyList(),private val contextCache:ContextAudioCache?=null,private val cacheBookId:String?=null,private val warmVoice:SerializedNarrationResource<SupertonicNarrator>?=null,private val alignment:AsyncSpeechAlignment?=null,private val outputInitWorker:ExecutorService?=if(synthesisPort==null)Executors.newSingleThreadExecutor()else null,private val declaredBookLanguage:String?=initial.language?.locale?.language) :
     TtsEngine<LocalSettings, LocalPreferences, LocalError, LocalVoice> {
     private val main = Handler(Looper.getMainLooper())
     // Separate from main.removeCallbacksAndMessages() so an output created
@@ -123,6 +123,20 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
     private var seekScannedChars=0L
     private var seekStartedAt=0L
     private var initialForecast:Pair<String,ForecastKey>?=null
+    // Readium cancels and re-issues its utterance on Pause/Play, with a
+    // different request ID. Retain only the last physically observed range.
+    private data class HeardResume(val text:String,val language:String,val offset:Int)
+    private var heardResume:HeardResume?=null
+    private var navigationGeneration:Long?=null
+    internal fun discardResumeForNavigation()=onMain{
+        heardResume=null
+        navigationGeneration=active?.generation
+    }
+    private fun speechLanguage(config:LocalSettings,language:Language?):String?{
+        val requested=(if(config.overrideContentLanguage)config.language else language?:config.language)?.locale?.language
+        return if(requested !in setOf("en","es")&&config.backend==LocalBackend.BUNDLED&&declaredBookLanguage in setOf("en","es"))
+            declaredBookLanguage else requested
+    }
     internal fun setPageBoundaries(points:List<PageSpeechBoundary>)=onMain{pageBoundaries=points.toList()}
 
     private class Request(val id: TtsEngine.RequestId, val text: String,
@@ -130,6 +144,7 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
         val canceled = AtomicBoolean(false)
         val pipeline=SegmentLookahead<SupertonicNarrator.Clip>(segments.size,depth)
         var started = false
+        var heardOffset=seekOffset
         var nextForecast:ForecastKey?=null
         var forecastScheduled=false
     }
@@ -148,9 +163,11 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
             // backend or issue audible-range/comprehension evidence. Their language
             // is immaterial; keep the original publication and locators intact.
             val config = settingFlow.value
-            val lang = (if(config.overrideContentLanguage)config.language else language ?: config.language)?.locale?.language
+            val lang = speechLanguage(config,language)
             val target=seekPage
-            val offset=if(target==null)0 else PageSpeechMatch.find(text,target)
+            val retained=heardResume
+            heardResume=null
+            val offset=if(target==null)retained?.takeIf{it.text==text&&it.language==lang}?.offset?:0 else PageSpeechMatch.find(text,target)
             if(offset==null){
                 // The SDK may start at the containing authored paragraph instead
                 // of the rendered word. Advance only bounded silent SDK requests
@@ -197,7 +214,7 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
     private fun workerCurrent(r:Request)=!r.canceled.get()&&r.generation==generation.get()&&!closing.get()
 
     private fun forecastKey(next:NextNarrationPassage.Forecast,config:LocalSettings,contextual:Boolean,ticket:Long):ForecastKey?{
-        val lang=(if(config.overrideContentLanguage)config.language else next.language?:config.language)?.locale?.language
+        val lang=speechLanguage(config,next.language)
         if(lang !in setOf("en","es"))return null
         val phrase=runCatching{(if(contextual)SpeechSegments.contextual(next.text,lang!!,if(config.speed<.9f)200 else 300)else PageSpeechMatch.split(next.text,lang!!,pageBoundaries)).firstOrNull()?.let{next.text.substring(it.start(),it.end())}}.getOrNull()?:return null
         return ForecastKey(next.text,phrase,lang!!,config.speed,config.speaker,config.backend,ticket)
@@ -460,10 +477,12 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
                         val event=due.lastOrNull{it.page!=null}?:due.lastOrNull()
                         if(event!=null){
                             lastRangeStart=event.start
+                            r.heardOffset=maxOf(r.heardOffset,event.start)
                             event.page?.let{Log.d("QuietNarration","page boundary t="+SystemClock.elapsedRealtime()+" page="+it+" frame="+event.frame+" observed="+frames)}
                             listener?.onRange(r.id,event.start until event.end)
                         }else if(lastRangeStart<0&&(alignedEvents.isEmpty()||r.seekOffset==0&&alignedEvents.first().start>clipStart)){
                             lastRangeStart=clipStart
+                            r.heardOffset=maxOf(r.heardOffset,clipStart)
                             pageBoundaries.firstOrNull{PageSpeechMatch.find(r.text,it)==clipStart}?.let{Log.d("QuietNarration","page boundary t="+SystemClock.elapsedRealtime()+" page="+it.page+" coarse=true")}
                             listener?.onRange(r.id,clipStart until (alignedEvents.firstOrNull()?.start?.takeIf{it>clipStart}?:s.end()))
                         }
@@ -542,7 +561,13 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
         if(initialForecast?.second?.generation?.let{it<before}==true)initialForecast=null
         // Snapshot then clear before callbacks: reentrant stop cannot cancel a future request.
         val old = active?.takeIf { it.generation<before }
-        if(old!=null) { active = null; old.canceled.set(true);old.pipeline.cancel() }
+        if(old!=null) {
+            if(!closing.get()&&navigationGeneration!=old.generation)
+                heardResume=HeardResume(old.text,old.language,old.heardOffset)
+            else heardResume=null
+            navigationGeneration=null
+            active = null; old.canceled.set(true);old.pipeline.cancel()
+        }
         val flushed = pending.filter { it.generation<before }
         pending.removeAll(flushed.toSet())
         flushed.forEach { it.canceled.set(true);it.pipeline.cancel() }
@@ -563,6 +588,7 @@ class LocalNeuralEngine internal constructor(private val context: Context, initi
         onMain {
             if (closed) return@onMain
             closed = true
+            heardResume=null
             clear(Long.MAX_VALUE)
             listener = null
             main.removeCallbacksAndMessages(null)

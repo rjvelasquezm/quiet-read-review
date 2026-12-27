@@ -68,6 +68,10 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
     private var wakeJob:Job?=null
     private val sleep= NarrationSleep()
     private var sleepJob:Job?=null
+    // A viewport move is asynchronous; a stale resume=true captured by the
+    // UI must not restart narration after the timer or explicit Pause.
+    private var frozenViewportBook:String?=null
+    private var suppressViewportResume=false
     private var wakeLock:PowerManager.WakeLock?=null
     private var lastAudibleSignal=0L
     private val route=EditionRoute()
@@ -121,7 +125,8 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
             // while the real target viewport is being measured.
             // Retire the route at page commit. No late SDK location or old
             // playback callback can overwrite the selected viewport.
-            disposeVoice()
+            if(frozenViewportBook!=bookId){frozenViewportBook=bookId;suppressViewportResume=false}
+            disposeVoice(preserveSleep=true)
             mutable.value=state.copy(phase=Phase.PAUSED,detail="Moving to selected page")
         }
         internal fun restartAtPage(bookId:String,anchor:Locator,point:PageSpeechBoundary?,points:List<PageSpeechBoundary>,resume:Boolean){
@@ -129,11 +134,17 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
             // Invalidate the entire old route before any new audio can move the view.
             pointsBook=bookId;visiblePoints=points.toList()
             pendingManual=point
-            if(resume){pendingManual=null;startFrom(bookId,anchor,point)}
+            val timer=sleep.ticket(bookId)
+            val expired=timer!=null&&sleep.expired(timer,bookId,SystemClock.elapsedRealtime())
+            val blocked=(frozenViewportBook==bookId&&suppressViewportResume)||expired
+            frozenViewportBook=null;suppressViewportResume=false
+            if(expired)clearSleepTimer()
+            if(resume&&!blocked){pendingManual=null;startFrom(bookId,anchor,point,preserveSleep=true)}
             else{
-                finishSession(Phase.PAUSED,"At the selected page. Press Play.",true)
+                val detail=if(blocked)"Sleep timer ended or narration paused. Press Play." else "At the selected page. Press Play."
+                finishSession(Phase.PAUSED,detail,true,preserveSleep=true)
                 FixtureStore.position(bookId,anchor)
-                mutable.value=ViewState(Phase.PAUSED,bookId=bookId,anchor=anchor,detail="At the selected page. Press Play.")
+                mutable.value=ViewState(Phase.PAUSED,bookId=bookId,anchor=anchor,detail=detail,sleepDeadline=sleep.ticket(bookId)?.deadline)
             }
         }
         fun play() = resumeFromUi()
@@ -151,8 +162,8 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
             finishSession(Phase.IDLE,"Silent reading",true)
             return cursor
         }
-        fun previous(){lastAudibleSignal=SystemClock.elapsedRealtime();voice?.skipToPreviousUtterance()}
-        fun next(){lastAudibleSignal=SystemClock.elapsedRealtime();voice?.skipToNextUtterance()}
+        fun previous(){lastAudibleSignal=SystemClock.elapsedRealtime();provider?.engine?.discardResumeForNavigation();voice?.skipToPreviousUtterance()}
+        fun next(){lastAudibleSignal=SystemClock.elapsedRealtime();provider?.engine?.discardResumeForNavigation();voice?.skipToNextUtterance()}
         fun seek(bookId:String,anchor:Locator) {
             cancelPrewarm()
             pendingManual=null
@@ -216,11 +227,13 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
             false
         }
     }
-    private fun startFrom(bookId:String,anchor:Locator,pageStart:PageSpeechBoundary?=null) {
+    private fun startFrom(bookId:String,anchor:Locator,pageStart:PageSpeechBoundary?=null,preserveSleep:Boolean=false) {
         if(destroyed||!bookId.matches(Regex("[a-f0-9]{64}")))return
-        disposeVoice()
+        val retain=preserveSleep&&mutable.value.bookId==bookId
+        disposeVoice(preserveSleep=retain)
+        frozenViewportBook=null;suppressViewportResume=false
         contextCache.adopt(bookId)
-        mutable.value=ViewState(Phase.PREPARING,bookId=bookId,anchor=anchor,detail="Preparing offline narration…")
+        mutable.value=ViewState(Phase.PREPARING,bookId=bookId,anchor=anchor,detail="Preparing offline narration…",sleepDeadline=sleep.ticket(bookId)?.deadline)
         if(!promote())return
         holdWake()
         val ticket=route.begin(bookId)
@@ -243,7 +256,7 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
                     },pageStart=pageStart,visibleBoundaries=if(pointsBook==bookId)visiblePoints else emptyList(),contextCache=contextCache,bookId=bookId,warmVoice=warmVoice.value,alignment=timing.value)
                 val factory=TtsNavigatorFactory(application,publication,tokenizerFactory={NarrationPassageTokenizer(it)},ttsEngineProvider=provider)
                     ?: error("No text content for narration.")
-                val navigator=factory.createNavigator(this@NarrationService,anchor,NarrationSettings.load(applicationContext).preferences()).getOrElse { error(it.message) }
+                val navigator=factory.createNavigator(this@NarrationService,pageStart?.iteratorLocator(anchor)?:anchor,NarrationSettings.load(applicationContext).preferences()).getOrElse { error(it.message) }
                 created=navigator
                 if(!route.owns(ticket)||destroyed)return@launch
                 // Readium 3.4.0's adapter ignores handleAudioFocus and treats transient WAIT as
@@ -347,7 +360,7 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
             if(anchor!=null){
                 val page=pendingManual?:resumeBoundary(anchor)
                 pendingManual=null
-                startFrom(id,page?.locator(anchor)?:anchor,page)
+                startFrom(id,page?.locator(anchor)?:anchor,page,preserveSleep=true)
             }
         }
     }
@@ -355,7 +368,8 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
         val leading=SpokenAnchor.leading(anchor)
         val quote=leading.text.highlight?.trim()?.takeIf{it.isNotEmpty()}?:return null
         val selector=leading.locations.otherLocations["cssSelector"] as? String ?: ""
-        return PageSpeechBoundary(0,quote,leading.text.before.orEmpty(),leading.text.after.orEmpty(),selector)
+        val fromBeginning=pointsBook==mutable.value.bookId&&selector.isNotBlank()&&visiblePoints.any{it.selector==selector&&it.startFromResourceBeginning}
+        return PageSpeechBoundary(0,quote,leading.text.before.orEmpty(),leading.text.after.orEmpty(),selector,startFromResourceBeginning=fromBeginning)
     }
     private fun pauseNow(){
         cancelPrewarm()
@@ -478,10 +492,10 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
         prewarmCancel?.set(true);prewarmCancel=null
         prewarmJob?.cancel();prewarmJob=null
     }
-    private fun disposeVoice(){
+    private fun disposeVoice(preserveSleep:Boolean=false){
         cancelPrewarm()
         releaseFocus()
-        clearSleepTimer()
+        if(!preserveSleep)clearSleepTimer()
         route.invalidate()
         FixtureStore.releaseNarrationCursor(cursorTicket);cursorTicket=null
         narrationRecorder?.close();narrationRecorder=null
@@ -498,10 +512,11 @@ class NarrationService : MediaSessionService(), TtsNavigator.Listener {
         runCatching{oldBook?.close()}
         releaseWake()
     }
-    private fun finishSession(phase:Phase,detail:String,stop:Boolean){
+    private fun finishSession(phase:Phase,detail:String,stop:Boolean,preserveSleep:Boolean=false){
         val snapshot=mutable.value
-        disposeVoice()
-        mutable.value=snapshot.copy(phase=phase,detail=detail,sleepDeadline=null)
+        if(!preserveSleep&&frozenViewportBook!=null&&frozenViewportBook==snapshot.bookId)suppressViewportResume=true
+        disposeVoice(preserveSleep)
+        mutable.value=snapshot.copy(phase=phase,detail=detail,sleepDeadline=if(preserveSleep)sleep.ticket(snapshot.bookId)?.deadline else null)
         ServiceCompat.stopForeground(this,ServiceCompat.STOP_FOREGROUND_REMOVE)
         if(stop)stopSelf()
     }
