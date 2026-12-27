@@ -234,6 +234,7 @@ open class MainActivity:FragmentActivity() {
     private var appearanceJob:Job?=null
     private lateinit var planLink:ReaderPlanLink
     private lateinit var nanoLink:NanoReadingLink
+    private lateinit var returning:ReturnPage
     private lateinit var reentryCue:TextView
     private var reentryJob:Job?=null
     private var cue:SourceResolver.Prior?=null
@@ -273,6 +274,8 @@ open class MainActivity:FragmentActivity() {
                 control.state.collect {
                     if(mode!=0&&(audio.audible!=it.audible||audio.anchor!=it.anchor||audio.bookId!=it.bookId))contextMoved()
                     audio=it
+                    val heard=it.audible;val open=publication
+                    if(heard!=null&&open!=null&&it.bookId==currentBookId&&it.phase==NarrationService.Phase.PLAYING)returning.moved(open,heard,true)
                     val active=it.phase==NarrationService.Phase.PREPARING||it.phase==NarrationService.Phase.PLAYING||
                         it.phase==NarrationService.Phase.PAUSED&&it.anchor!=null
                     if(it.bookId!=null&&it.bookId!=currentBookId){
@@ -360,6 +363,7 @@ open class MainActivity:FragmentActivity() {
             setPadding(dp(28),dp(24),dp(28),dp(24));maxLines=10;ellipsize=TextUtils.TruncateAt.END}
         readingContent.addView(listening,FrameLayout.LayoutParams(-1,-1))
         readingContent.addView(status,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+        returning=ReturnPage(this,readingContent,nanoLink,{dialogPaper()}){handlePrimaryPlayback()}
         root.addView(readingContent,LinearLayout.LayoutParams(-1,0,1f))
         followButton=Button(this).apply{text="Follow audio";isAllCaps=false;minHeight=dp(48)
             contentDescription="Return to the passage being narrated";setOnClickListener{follow=true;lastFollowed=null;lifecycleScope.launch{showAudible()};updateControls()}}
@@ -473,6 +477,7 @@ open class MainActivity:FragmentActivity() {
     }
     override fun onStart(){
         super.onStart();visible=true
+        nanoLink.restore()
         // Display-only work resumes from already hydrated metadata. Reset the last
         // viewport even when the screen returns without a new layout/scroll event.
         if(shelfOpen){
@@ -500,6 +505,7 @@ open class MainActivity:FragmentActivity() {
     }
     override fun onStop(){
         if(::nanoLink.isInitialized)nanoLink.onStop()
+        if(::returning.isInitialized)returning.stop()
         // Finish a known silent reading checkpoint before the debounced collector or old
         // Activity is stopped. Never capture an in-flight detour/reflow or live narration.
         if(detourJob?.isActive!=true&&appearanceJob?.isActive!=true&&canvasJob?.isActive!=true&&bookJob?.isActive!=true)
@@ -523,6 +529,7 @@ open class MainActivity:FragmentActivity() {
         searchJob?.cancel();positionsJob?.cancel();readingExtentJob?.cancel();shelfDetailsJob?.cancel();shelfCoverRepairJob?.cancel();bookmarkJob?.cancel();annotationJob?.cancel();locationDialog?.dismiss();shareDialog?.dismiss();shareDialog=null;visibilityJob?.cancel();backConfirm?.dismiss();backConfirm=null
         cancelCanvasMove();visualCollector?.cancel();bookJob?.cancel();appearanceJob?.cancel();reentryJob?.cancel();shelfJob?.cancel()
         planLink.close()
+        if(::returning.isInitialized)returning.close()
         nanoLink.close()
         super.onDestroy()
         publication?.close()
@@ -554,6 +561,7 @@ open class MainActivity:FragmentActivity() {
         header.setBackgroundColor(palette.back);readingToolbar.setBackgroundColor(palette.back);audioControls.setBackgroundColor(palette.back)
         title.setTextColor(palette.ink);status.setTextColor(palette.muted);status.setBackgroundColor(palette.back);listening.setTextColor(palette.ink)
         if(::reentryCue.isInitialized)reentryCue.setTextColor(palette.ink)
+        if(::returning.isInitialized)returning.appearance()
         headerRule.setBackgroundColor(palette.rule);footerRule.setBackgroundColor(palette.rule)
         chromeButtons.forEach{
             it.setTextColor(palette.ink)
@@ -606,17 +614,19 @@ open class MainActivity:FragmentActivity() {
             menu.add(0,6,7,"Appearance")
             menu.add(0,31,7,"Volume buttons · "+if(VolumePageKeys.enabled(this@MainActivity))"page turns" else "normal volume")
             if(mode==0&&visual!=null)menu.add(0,24,7,"Quiet canvas · hide controls")
-            menu.add(0,9,8,"ChatGPT plan AI")
+            if(publication!=null)menu.add(0,36,2,"Story so far")
+            if(planLink.isInstalled())menu.add(0,9,8,"ChatGPT plan AI")
             menu.add(0,11,10,"Offline AI")
             menu.add(0,10,9,"Before this page")
             menu.add(0,12,11,"Remembered passages")
             menu.add(0,21,7,"Narration voice & speed")
             if(mode!=0)menu.add(0,23,8,"Sleep timer")
-            menu.add(0,13,12,"Narration memory")
+            // Still reachable for anyone who turned it on, so it can be turned off.
+            if(RememberedSources.audioState(applicationContext).enabled)menu.add(0,13,12,"Narration memory")
             menu.add(0,14,13,"Add reading entrance")
             menu.add(0,15,14,"Export or restore progress")
             setOnMenuItemClickListener{
-                when(it.itemId){1->switch(0);2->switch(1);3->switch(2);4->addBookmark();5->openBookmarks();6->openAppearance();16->openContents();17->openSearch();19->openLocation();25->openBookDestinations();26->returnFromDetour();27->stepSearch(-1);28->stepSearch(1);29->{cancelSearch();updateControls()};30->{follow=true;lastFollowed=null;lifecycleScope.launch{showAudible()};updateControls()};31->openVolumePageKeys();32->stepChapter(-1);33->stepChapter(1);34->port?.previous();35->port?.next();20->openAnnotations();21->openNarrationSettings();22->openDictionary();23->openSleepTimer();24->setQuietCanvas(true);18->{readingDetour.clear();updateControls()};9->planLink.openSettings();10->manualPrior();11->nanoLink.openSettings();12->openRemembered();13->openNarrationMemory();14->openReadingEntrance();15->openProgressTransfer()}
+                when(it.itemId){1->switch(0);2->switch(1);3->switch(2);4->addBookmark();5->openBookmarks();6->openAppearance();16->openContents();17->openSearch();19->openLocation();25->openBookDestinations();26->returnFromDetour();27->stepSearch(-1);28->stepSearch(1);29->{cancelSearch();updateControls()};36->returning.storySoFar();30->{follow=true;lastFollowed=null;lifecycleScope.launch{showAudible()};updateControls()};31->openVolumePageKeys();32->stepChapter(-1);33->stepChapter(1);34->port?.previous();35->port?.next();20->openAnnotations();21->openNarrationSettings();22->openDictionary();23->openSleepTimer();24->setQuietCanvas(true);18->{readingDetour.clear();updateControls()};9->planLink.openSettings();10->manualPrior();11->nanoLink.openSettings();12->openRemembered();13->openNarrationMemory();14->openReadingEntrance();15->openProgressTransfer()}
                 true
             };show()
         }
@@ -630,11 +640,9 @@ open class MainActivity:FragmentActivity() {
             menu.add(0,0x4A1A,1,"Define").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
             menu.add(0,0x4A19,2,"Add note").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
             menu.add(0,0x4A14,0,"Remember passage").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-            menu.add(0,0x4A15,1,"Related marks").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-            menu.add(0,0x4A17,3,"Earlier remembered context").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+            menu.add(0,0x4A1B,1,"Who’s this?").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
             if(nanoLink.canExplain()){
                 menu.add(0,0x4A13,0,"Explain offline").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-                menu.add(0,0x4A16,2,"Reflect on passage").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
             }
             if(planLink.isInstalled())menu.add(0,0x4A12,1,"Explain with ChatGPT").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
             return true
@@ -642,7 +650,7 @@ open class MainActivity:FragmentActivity() {
         override fun onPrepareActionMode(action:ActionMode,menu:Menu)=false
         override fun onDestroyActionMode(action:ActionMode){if(activeSelectionMode===action)activeSelectionMode=null}
         override fun onActionItemClicked(action:ActionMode,item:MenuItem):Boolean{
-            if(item.itemId !in setOf(0x4A12,0x4A13,0x4A14,0x4A15,0x4A16,0x4A17,0x4A18,0x4A19,0x4A1A))return false // Leave native copy/selection behavior intact.
+            if(item.itemId !in setOf(0x4A12,0x4A13,0x4A14,0x4A15,0x4A16,0x4A17,0x4A18,0x4A19,0x4A1A,0x4A1B))return false // Leave native copy/selection behavior intact.
             val choice=item.itemId
             val nav=visual?:return true
             val edition=publication?:return true
@@ -659,6 +667,7 @@ open class MainActivity:FragmentActivity() {
                 }
                 // Lookup is only for the selected text, no source mutation or stored evidence.
                 // Repeated words can still be defined without disambiguating their book positions.
+                if(choice==0x4A1B){returning.who(quote);return@launch}
                 if(choice==0x4A1A){
                     lookupDefinition(quote,selectionStamp)
                     return@launch
@@ -750,12 +759,13 @@ open class MainActivity:FragmentActivity() {
             }
         }
         dialogBuilder().setTitle("One tap back into reading")
-            .setMessage(if(shortcut||widget)"A neutral Continue reading entrance opens your last book at its existing place. No titles, covers, progress, notifications, automatic playback or AI on the home screen. Your launcher may ask for confirmation."
+            .setMessage(if(shortcut||widget)"Both open your last book where you left it. “Show my next lines” puts the next sentence or two of the book on your home screen, where others can see it. The shortcut and plain widget show nothing about the book. Your launcher may ask for confirmation."
                 else "Your current launcher does not support in-app pinning. The Quiet Read app icon already resumes your book. Keep it on your Quiet Home if desired.")
             .apply{
+                if(widget)setNegativeButton("Show my next lines"){_,_->report(if(NextLines.request(this@MainActivity))ContinueReadingPortal.Request.ASKED_LAUNCHER else ContinueReadingPortal.Request.NOT_ACCEPTED)}
                 if(shortcut)setPositiveButton("Pin shortcut"){_,_->report(ContinueReadingPortal.requestShortcut(this@MainActivity))}
                 if(widget)setNeutralButton("Pin widget"){_,_->report(ContinueReadingPortal.requestWidget(this@MainActivity))}
-                setNegativeButton("Back",null)
+                if(!widget)setNegativeButton("Back",null)
             }.show()
     }
     private fun openNarrationMemory(){
@@ -839,6 +849,34 @@ open class MainActivity:FragmentActivity() {
      * persistent reading bar which changes the actual pagination. */
     private fun prepareCue(id:String,pub:Publication,locator:Locator?,ticket:Long){
         clearCue();reentryJob?.cancel()
+        returning.open(id,pub,if(dictionaryLanguage()==OfflineDictionary.Language.SPANISH)"es" else "en")
+        if(shelfOpen||contentsOpen||searchOpen||bookmarksOpen||notesOpen||!visible)return
+        // Consume the time away once, so moving between library and page does not bring the card back.
+        val now=System.currentTimeMillis();val left=reentryPrefs.getLong(id,0L)
+        val gap=if(left in 1..now)now-left else 0L
+        if(gap<ReturnPage.LINES_AFTER&&returning.companion?.place!=null)return
+        reentryPrefs.edit().putLong(id,now).apply()
+        val nav=visual
+        returning.arrive(pub,locator,gap){nav?.takeIf{visual===it&&bookTicket==ticket}?.let{exactVisible(it)}}
+    }
+    /** The first whole word on the page with its surrounding words, keeping page progression too.
+     * A paragraph that began on an earlier page would otherwise reopen on that earlier page. */
+    private suspend fun exactVisible(v:EpubNavigatorFragment):Locator?{
+        val before=v.currentLocator.value
+        val point=(kotlinx.coroutines.withTimeoutOrNull(900){PageSpeechProbe.currentResult(v,renderedPage?.index?:0)} as? PageSpeechProbe.CurrentResult.Found)?.points?.firstOrNull()?:return null
+        val base=v.currentLocator.value
+        if(base!=before||point.selector.isBlank())return null
+        val at=base.locations
+        val (words,rest)=StoryText.phrase(point.quote,point.after)
+        // A progression of 1 would send the narration iterator to the end of the section.
+        return base.copy(text=Locator.Text(before=point.before,highlight=words,after=rest),
+            locations=at.copy(fragments=emptyList(),progression=at.progression?.takeIf{it<0.999},otherLocations=at.otherLocations+("cssSelector" to point.selector)))
+    }
+    /** The saved place, if it already describes the page on screen exactly. */
+    private fun settledAnchor(v:EpubNavigatorFragment?):Locator?{
+        val now=v?.currentLocator?.value?:return null
+        val saved=currentBookId?.let{FixtureStore.snapshot(it)?.locator}?:return null
+        return saved.takeIf{it.href==now.href&&it.locations.progression!=null&&it.locations.progression==now.locations.progression&&!it.text.highlight.isNullOrBlank()}
     }
     private fun manualPrior(){
         val pub=publication?:return
@@ -1511,7 +1549,7 @@ open class MainActivity:FragmentActivity() {
             var adopted=false
             try{
                 if(saveOldVisible&&previousId!=null&&oldVisual!=null){
-                    val visibleAnchor=ReaderAnchor.probe{oldVisual.firstVisibleElementLocator()}
+                    val visibleAnchor=settledAnchor(oldVisual)?:ReaderAnchor.probe{oldVisual.firstVisibleElementLocator()}
                     if(ticket==bookTicket&&currentBookId==previousId&&visibleAnchor!=null)FixtureStore.position(previousId,visibleAnchor)
                 }
                 if(!current())return@launch
@@ -1547,6 +1585,7 @@ open class MainActivity:FragmentActivity() {
                                     if(currentBookId!=id||bookTicket!=ticket)return
                                     val page=ManualReadAlongTurn.Page(locator.href.toString().substringBefore('#'),pageIndex)
                                     renderedPage=page
+                                    returning.pageTurned(page,silentPositionArmed)
                                     manualTurn.update(page)?.let{manualPageCommitted(it)}
                                     if(mode==1&&follow){
                                         schedulePageProbe(page)
@@ -1635,10 +1674,11 @@ open class MainActivity:FragmentActivity() {
                         if(shelfOpen||contentsOpen||searchOpen||bookmarksOpen||notesOpen||currentBookId!=id||visual!==v||mode!=0||!visible||!silentPositionArmed||stopOnConnect)return@collectLatest
                         delay(250)
                         if(shelfOpen||contentsOpen||searchOpen||bookmarksOpen||notesOpen||currentBookId!=id||visual!==v||mode!=0||!visible||!silentPositionArmed||stopOnConnect)return@collectLatest
-                        val anchor=ReaderAnchor.probe{v.firstVisibleElementLocator()}?:it
+                        val anchor=exactVisible(v)?:ReaderAnchor.probe{v.firstVisibleElementLocator()}?:it
                         if(!shelfOpen&&!contentsOpen&&!searchOpen&&!bookmarksOpen&&!notesOpen&&currentBookId==id&&visual===v&&mode==0&&visible&&silentPositionArmed&&!stopOnConnect){
                             if(anchor!=saved.locator){clearCue();reentryJob?.cancel()}
                             FixtureStore.position(id,anchor)
+                            returning.moved(opened,anchor,false)
                         }
                     }
                 }
@@ -1851,7 +1891,7 @@ open class MainActivity:FragmentActivity() {
             val v=visual
             val id=expectedBook
             val anchor=if(mode!=0)currentChapterCursor()
-                else if(silentPositionArmed)ReaderAnchor.probe{v?.firstVisibleElementLocator()}?:currentChapterCursor()
+                else if(silentPositionArmed)settledAnchor(v)?:ReaderAnchor.probe{v?.firstVisibleElementLocator()}?:currentChapterCursor()
                 else currentChapterCursor()
             if(!sameContext()||v!==visual)return@launch
             if(!applyStyle())return@launch
@@ -2274,7 +2314,7 @@ open class MainActivity:FragmentActivity() {
             !shelfOpen&&!contentsOpen&&!searchOpen&&!bookmarksOpen&&!notesOpen&&mode==0&&!isDestroyed
         canvasJob=lifecycleScope.launch{
             val fallback=currentChapterCursor()
-            val anchor=if(silentPositionArmed)CanvasAnchor.capture(fallback){nav.firstVisibleElementLocator()} else fallback
+            val anchor=if(silentPositionArmed)CanvasAnchor.capture(fallback){settledAnchor(nav)?:nav.firstVisibleElementLocator()} else fallback
             if(!valid())return@launch
             contextMoved()
             if(anchor!=null){FixtureStore.position(id,anchor);silentPositionArmed=false}
@@ -2320,6 +2360,7 @@ open class MainActivity:FragmentActivity() {
         canvasButton.visibility=if(reading&&quietCanvas)View.VISIBLE else View.GONE
         searchRail.render(searchTraversal.current(currentBookId),expanded&&mode==0,detourJob?.isActive==true)
         updateLocation();updateBookmarkControl()
+        if(::returning.isInitialized)returning.visible(reading&&mode==0)
         if(!reading){reentryCue.visibility=View.GONE;status.visibility=View.GONE}
         else{
             reentryCue.visibility=View.GONE
@@ -2488,7 +2529,7 @@ open class MainActivity:FragmentActivity() {
         val saved=id?.let{FixtureStore.snapshot(it)}
         val visible=visual?.currentLocator?.value
         val exact=if(mode==0)bookmarkVisibleAnchor?.takeIf{it.first==visible}?.second?:currentChapterCursor() else currentChapterCursor()
-        val marked=BookmarkPlace.find(saved?.marks.orEmpty(),exact)!=null
+        val marked=BookmarkPlace.onPage(saved?.marks.orEmpty(),exact)!=null
         markButton.text=if(marked)"Marked" else "Mark"
         markButton.contentDescription=if(marked)"Remove bookmark at this exact place" else "Bookmark this exact place"
         markButton.isEnabled=saved?.writable==true&&bookmarkJob?.isActive!=true&&visual!=null
@@ -2504,7 +2545,7 @@ open class MainActivity:FragmentActivity() {
         val requestedMove=moveSequence
         bookmarkJob=lifecycleScope.launch{
             try{
-                val anchor=if(requestedMode==0){if(silentPositionArmed)ReaderAnchor.probe{navigator.firstVisibleElementLocator()}?:previousCursor else previousCursor}
+                val anchor=if(requestedMode==0){if(silentPositionArmed)settledAnchor(navigator)?:ReaderAnchor.probe{navigator.firstVisibleElementLocator()}?:previousCursor else previousCursor}
                 else audio.takeIf{it.bookId==id}?.let{it.audible?:it.anchor}
                 if(anchor==null||id!=currentBookId||ticket!=bookTicket||visual!==navigator||mode!=requestedMode||requestedMove!=moveSequence||!visible||shelfOpen)return@launch
                 if(requestedMode==0&&requestedVisible!=navigator.currentLocator.value){status.text="Reading place moved. Tap Mark again.";return@launch}

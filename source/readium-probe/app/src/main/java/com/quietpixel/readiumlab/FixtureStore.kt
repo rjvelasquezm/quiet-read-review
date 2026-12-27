@@ -271,7 +271,7 @@ object FixtureStore {
         val r=records[bookId]?:error("Book unavailable")
         val before=r.state
         check(before.ready&&before.writable&&r.allowWrite.get()&&!r.transferring&&mutable.value.bookId==bookId)
-        val existing=BookmarkPlace.find(before.marks,anchor)
+        val existing=BookmarkPlace.onPage(before.marks,anchor)
         val marks=if(existing!=null)before.marks.filterNot{it.id==existing.id} else {
             require(before.marks.size<2048){"Bookmark limit reached."}
             before.marks+FixtureJournal.Mark(UUID.randomUUID().toString(),anchor,BookmarkPlace.name(anchor,before.marks.size+1))

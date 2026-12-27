@@ -17,6 +17,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.google.mlkit.genai.common.DownloadStatus
 import com.google.mlkit.genai.common.FeatureStatus
+import com.google.mlkit.genai.common.GenAiException
 import com.google.mlkit.genai.prompt.Candidate
 import com.google.mlkit.genai.prompt.Feature
 import com.google.mlkit.genai.prompt.GenerativeModel
@@ -46,6 +47,11 @@ internal class NanoReadingLink(private val activity:FragmentActivity,private val
             if(!sdkInitialized){MlKit.initialize(context.applicationContext);sdkInitialized=true}
         }
     }
+    /** Called before a request the reader is waiting for, so background recap work steps aside. */
+    var onInteractive:(()->Unit)?=null
+    var onReady:(()->Unit)?=null
+    fun recapsEnabled()=consented()&&prefs.getBoolean("running_recap_v1",false)
+    fun setRecaps(on:Boolean)=prefs.edit().putBoolean("running_recap_v1",on).apply()
     private fun consented()=prefs.getBoolean("diagnostics_disclosure_v1",false)
     private fun modelClient():GenerativeModel{
         check(consented())
@@ -79,6 +85,7 @@ internal class NanoReadingLink(private val activity:FragmentActivity,private val
         if(!foreground())return
         if(active?.isCompleted==false){message("Offline reading AI","Another local request is running.");return}
         active=activity.lifecycleScope.launch{
+            onInteractive?.invoke()
             try{work()}
             catch(e:TimeoutCancellationException){endProgress();message("Offline reading AI","That took too long. Keep reading and try later. No book text was sent to a cloud model.")}
             catch(e:CancellationException){throw e}
@@ -88,6 +95,58 @@ internal class NanoReadingLink(private val activity:FragmentActivity,private val
     }
     private suspend fun supportsInstructions(model:GenerativeModel)=
         withTimeout(10000){Feature.SYSTEM_PROMPT in model.getAvailableFeatures()}
+    /** Consent lasts; readiness used to be forgotten at every launch. Check again quietly. No dialog, no download. */
+    fun restore(){
+        if(ready||closed||!consented()||!isCandidate())return
+        activity.lifecycleScope.launch{
+            try{
+                val model=modelClient()
+                try{ready=withTimeout(10000){model.checkStatus()==FeatureStatus.AVAILABLE}&&supportsInstructions(model)}
+                finally{runCatching{model.close()}}
+                if(ready)onReady?.invoke()
+            }catch(e:TimeoutCancellationException){}catch(e:CancellationException){throw e}catch(e:Exception){}
+        }
+    }
+    /** One explicit yes covers the running recap. It is separate from the older, ask-each-time consent. */
+    fun offerRecaps(enabled:()->Unit){
+        if(!foreground())return
+        QuietDialogs.builder(activity,paper()).setTitle("Short recaps")
+            .setMessage("While you read, this phone’s own model (Gemini Nano) writes short notes about the pages you’ve finished. When you come back after a day or more, you get two or three sentences on where you were. It also adds a line to Who’s this?.\n\nOnly text before your place is used, and it stays on this phone. The notes can be wrong. Google may collect technical details such as device, usage and timing. You can turn this off or delete the notes in Story so far.")
+            .setPositiveButton("Turn on"){_,_->
+                prefs.edit().putBoolean("diagnostics_disclosure_v1",true).putBoolean("running_recap_v1",true).apply()
+                if(canExplain())enabled() else checkAvailability()
+            }
+            .setNeutralButton("Google privacy details"){_,_->activity.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://developers.google.com/ml-kit/android-data-disclosure")))}
+            .setNegativeButton("Not now",null).show()
+    }
+    /** Quiet requests for the running recap: no progress dialog, no messages, one at a time. */
+    fun storyModel():StoryModel?{
+        if(!canExplain()||!recapsEnabled()||active?.isActive==true)return null
+        return StoryModel{instruction,input,maxTokens->
+            if(!foreground())return@StoryModel StoryModel.Reply.Later(60_000)
+            val model=modelClient()
+            try{
+                val request=GenerateContentRequest.Builder(SystemInstruction(instruction),TextPart(input)).apply{
+                    temperature=0.1f;candidateCount=1;maxOutputTokens=maxTokens;enableThinking=false
+                }.build()
+                val limit=withTimeout(10000){model.getTokenLimit()};val counted=withTimeout(10000){model.countTokens(request).totalTokens}
+                if(counted<=0||counted.toLong()+maxTokens+NanoNotePolicy.CONTEXT_RESERVE>limit)return@StoryModel StoryModel.Reply.Text("")
+                val c=withTimeout(40000){model.generateContent(request)}.candidates.singleOrNull()
+                StoryModel.Reply.Text(if(c!=null&&done(c)&&c.functionCalls.isEmpty())c.text else "")
+            }catch(e:TimeoutCancellationException){StoryModel.Reply.Later(120_000)}
+            catch(e:CancellationException){throw e}
+            catch(e:GenAiException){
+                val wait=e.retryDelay?.toMillis()?:0L
+                when(e.errorCode){
+                    GenAiException.ErrorCode.BUSY->StoryModel.Reply.Later(maxOf(wait,30_000))
+                    GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED->StoryModel.Reply.Later(if(wait>0)wait else 3600_000)
+                    GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED->StoryModel.Reply.Later(60_000)
+                    else->StoryModel.Reply.Failed
+                }
+            }catch(e:Exception){StoryModel.Reply.Failed}
+            finally{runCatching{model.close()}}
+        }
+    }
     fun openSettings(){
         if(!foreground())return
         if(consented()){checkAvailability();return}
@@ -102,6 +161,7 @@ internal class NanoReadingLink(private val activity:FragmentActivity,private val
         try{
             val state=withTimeout(10000){model.checkStatus()}
             ready=state==FeatureStatus.AVAILABLE&&supportsInstructions(model)
+            if(ready)onReady?.invoke()
             if(!foreground())return@run
             when(state){
                 FeatureStatus.AVAILABLE->if(ready)QuietDialogs.builder(activity,paper()).setTitle("Gemini Nano · on device")
@@ -144,6 +204,7 @@ internal class NanoReadingLink(private val activity:FragmentActivity,private val
             }
             endProgress()
             ready=completed&&withTimeout(10000){model.checkStatus()==FeatureStatus.AVAILABLE}&&supportsInstructions(model)
+            if(ready)onReady?.invoke()
             message("Offline reading AI",if(ready)"Ready. Select a short passage, then Explain offline." else "The model is not ready yet. You can check again later.")
         }finally{runCatching{model.close()}}
     }

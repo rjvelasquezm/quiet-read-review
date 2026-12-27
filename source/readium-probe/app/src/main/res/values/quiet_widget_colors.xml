@@ -4,4 +4,6 @@
     <color name="quiet_widget_ink">#294036</color>
     <string name="continue_reading_label">Continue reading</string>
     <string name="quiet_widget_description">Open Quiet Read at your last reading place. No book details.</string>
+    <string name="quiet_next_lines_label">Your next lines</string>
+    <string name="quiet_next_lines_description">The next lines of your book. Shows book text on your home screen.</string>
 </resources>
