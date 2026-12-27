@@ -90,6 +90,29 @@ public final class EpubArchiveTest{
    m=normal(XHTML);m.put("OEBPS\\escape.txt",b("x"));reject(root,m,"backslash");
    m=normal(XHTML);m.put("OEBPS/%2e%2e/escape.txt",b("x"));reject(root,m,"encoded traversal");
    m=normal(XHTML);m.put("OEBPS/café.txt",b("x"));m.put("OEBPS/cafe\u0301.txt",b("x"));reject(root,m,"ambiguous unicode path");
+   m=normal(XHTML);m.put("OEBPS/%252e%252e/escape.txt",b("x"));reject(root,m,"double-encoded traversal");
+   m=normal(XHTML);m.put("OEBPS/not-a-dir",b("x"));m.put("OEBPS/not-a-dir/child.txt",b("y"));reject(root,m,"file as archive parent");
+   m=normal(XHTML);m.put("OEBPS/dir-with-payload/",b("x"));reject(root,m,"nonempty directory member");
+   m=normal(XHTML);m.put("OEBPS/images/",new byte[0]);m.put("OEBPS/images/a.png",new byte[]{1});
+   try(var staged=stage(root,archive(m))){check(true,"ordinary empty directory with child allowed");}
+   byte[] localHeader=archive(normal(XHTML));localHeader[14]^=1;
+   reject(root,localHeader,"local mimetype CRC differs from central directory");
+   localHeader=archive(normal(XHTML));localHeader[18]^=1;
+   reject(root,localHeader,"local mimetype compressed size differs from central directory");
+   m=normal(XHTML);m.put("META-INF/container.xml",b(CONTAINER.replace("<rootfile ","<wrapper><rootfile ").replace("/></rootfiles>","/></wrapper></rootfiles>")));
+   reject(root,m,"nested rootfile outside direct rootfiles");
+   m=normal(XHTML);m.put("OEBPS/content.opf",b(opf("").replace("<package ","<package xml:base='https://example.invalid/' ")));reject(root,m,"package base address");
+   m=normal(XHTML);m.put("OEBPS/content.opf",b(opf("").replace("</manifest>","<item id='chapter' href='other.xhtml' media-type='application/xhtml+xml'/></manifest>")));m.put("OEBPS/other.xhtml",b(XHTML));reject(root,m,"duplicate manifest ID");
+   m=normal(XHTML);m.put("OEBPS/content.opf",b(opf("").replace("idref='chapter'","idref='missing'")));reject(root,m,"unresolved spine ID");
+   m=normal(XHTML);m.put("OEBPS/content.opf",b(opf("fallback='missing'")));reject(root,m,"unresolved fallback ID");
+   m=normal(XHTML);m.put("OEBPS/content.opf",b(opf("fallback='extra'").replace("</manifest>","<item id='extra' href='extra.bin' media-type='application/octet-stream' fallback='chapter'/></manifest>")));m.put("OEBPS/extra.bin",new byte[]{1});reject(root,m,"manifest fallback cycle");
+   m=normal(XHTML);m.put("OEBPS/content.opf",b(opf("").replace("</manifest>","<item id='extra' href='extra.bin' media-type='application/octet-stream' fallback='chapter'/></manifest>")));m.put("OEBPS/extra.bin",new byte[]{1});
+   try(var staged=stage(root,archive(m))){check(true,"valid fallback chain allowed");}
+   m=normal(XHTML);m.put("OEBPS/content.opf",b(opf("").replace("chapter.xhtml","chapter.dat").replace("application/xhtml+xml","application/xhtml+xml; charset=utf-8")));m.remove("OEBPS/chapter.xhtml");m.put("OEBPS/chapter.dat",b(XHTML.replace("<p>","<script>1</script><p>")));reject(root,m,"parameterized XHTML nonstandard extension still scanned");
+   m.put("OEBPS/chapter.dat",b(XHTML));
+   try(var staged=stage(root,archive(m))){check(true,"passive nonstandard XHTML path admitted");}
+   m=normal(XHTML);m.put("OEBPS/content.opf",b(opf("").replace("</manifest>","<item id='style' href='style.dat' media-type='text/css ; charset=utf-8'/></manifest>")));m.put("OEBPS/style.dat",b("p{background:url(https://example.invalid/img.png)}"));reject(root,m,"parameterized stylesheet nonstandard extension still scanned");
+
    m=normal(XHTML);m.put("OEBPS/content.opf",b(opf("properties='scripted'")));reject(root,m,"declared script");
    m=normal(XHTML);m.put("OEBPS/content.opf",b(opf("properties='remote-resources'")));reject(root,m,"declared remote resource");
    m=normal(XHTML);m.put("OEBPS/load.js",b("script"));reject(root,m,"script file");

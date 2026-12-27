@@ -22,7 +22,8 @@ public final class EpubArchive {
     private static final int MAX_ENTRIES=10000;
     private static final String MIME="application/epub+zip";
     private static final String FILE="book.epub", LABEL="title.txt";
-    private static final String POLICY="quiet-epub-passive-2";
+    private static final String POLICY="quiet-epub-passive-3";
+    private static final String CONTAINER_NS="urn:oasis:names:tc:opendocument:xmlns:container", OPF_NS="http://www.idpf.org/2007/opf";
     public static final class ImportError extends IOException { ImportError(String s){super(s);} }
     public record Edition(String id,Path file,String title) {}
     public static final class Stage implements AutoCloseable {
@@ -155,7 +156,7 @@ public final class EpubArchive {
     private static String safeName(String name)throws ImportError{
         if(name==null||name.isBlank()||name.length()>512||name.startsWith("/")||name.contains("\\")||
            name.contains(":")||name.matches("(?s).*[\\p{Cntrl}].*")||
-           name.toLowerCase(Locale.ROOT).matches("(?s).*%(2e|2f|5c|00).*"))
+           name.toLowerCase(Locale.ROOT).matches("(?s).*%(?:25)*(2e|2f|5c|00).*"))
             throw new ImportError("Unsafe EPUB entry path.");
         String n=name.endsWith("/")?name.substring(0,name.length()-1):name;
         for(String part:n.split("/",-1))if(part.isEmpty()||part.equals(".")||part.equals(".."))
@@ -165,13 +166,17 @@ public final class EpubArchive {
     private static void validate(Path file)throws IOException{
         try(ZipFile zip=new ZipFile(file.toFile())){
             if(zip.size()<3||zip.size()>MAX_ENTRIES)throw new ImportError("Invalid EPUB archive size.");
-            Set<String> names=new HashSet<>(),markup=new LinkedHashSet<>(),fonts=new HashSet<>(),styles=new LinkedHashSet<>();long expanded=0;
+            Set<String> names=new HashSet<>(),fileNames=new HashSet<>(),markup=new LinkedHashSet<>(),fonts=new HashSet<>(),styles=new LinkedHashSet<>();long expanded=0;
             Enumeration<? extends ZipEntry> entries=zip.entries();
             byte[] buf=new byte[65536];
             while(entries.hasMoreElements()){
                 ZipEntry e=entries.nextElement();String name=safeName(e.getName());
                 if(!names.add(name))throw new ImportError("Duplicate EPUB entry.");
-                if(e.isDirectory())continue;
+                if(e.isDirectory()){
+                    if(e.getSize()!=0||e.getCompressedSize()<0)throw new ImportError("Invalid EPUB directory entry.");
+                    continue;
+                }
+                fileNames.add(name);
                 String lower=name.toLowerCase(Locale.ROOT);
                 if(lower.endsWith(".js")||lower.endsWith(".mjs")||lower.endsWith(".wasm"))
                     throw new ImportError("This EPUB needs active scripts; only passive offline EPUBs are supported.");
@@ -192,6 +197,12 @@ public final class EpubArchive {
                 }}
                 if(size!=e.getSize()||crc.getValue()!=e.getCrc())throw new ImportError("Corrupt EPUB entry.");
             }
+            // No archive path can simultaneously be a resource and a parent directory.
+            // Do not rely on the navigator's interpretation of ambiguous entry trees.
+            for(String name:names){
+                for(int slash=name.indexOf('/');slash>=0;slash=name.indexOf('/',slash+1))
+                    if(fileNames.contains(name.substring(0,slash)))throw new ImportError("EPUB file/directory path conflict.");
+            }
             // EPUB requires first local header to be mimetype, stored and with no extra field.
             // Some ordinary publishers put it later or compress it; we reject rather than modify bytes.
             verifyFirstMimetype(file);
@@ -208,28 +219,40 @@ public final class EpubArchive {
                 throw new ImportError("Protected EPUB cannot open. Choose an unprotected EPUB; no DRM is removed.");
             Document c=parseXml(readSmall(zip,container,MAX_METADATA));
             Element root=c.getDocumentElement();
-            if(!"container".equals(root.getLocalName()))throw new ImportError("Invalid EPUB container.");
-            NodeList files=c.getElementsByTagNameNS("urn:oasis:names:tc:opendocument:xmlns:container","rootfile");
-            boolean found=false;
-            for(int i=0;i<files.getLength();i++){
-                Element entry=(Element)files.item(i);
+            if(!named(root,CONTAINER_NS,"container"))throw new ImportError("Invalid EPUB container.");
+            rejectXmlBase(c);
+            List<Element> files=children(singleChild(root,CONTAINER_NS,"rootfiles"),CONTAINER_NS,"rootfile");
+            if(c.getElementsByTagNameNS(CONTAINER_NS,"rootfile").getLength()!=files.size())
+                throw new ImportError("Invalid EPUB rootfile placement.");
+            boolean found=false;Set<String> rootPaths=new HashSet<>();
+            for(Element entry:files){
                 if(!"application/oebps-package+xml".equals(entry.getAttribute("media-type")))continue;
-                String path=entry.getAttribute("full-path");safeName(path);
+                String path=entry.getAttribute("full-path");
+                if(!rootPaths.add(safeName(path)))throw new ImportError("Duplicate EPUB root package.");
                 ZipEntry opf=zip.getEntry(path);
                 if(opf==null||opf.isDirectory())throw new ImportError("EPUB package is missing.");
                 Document p=parseXml(readSmall(zip,opf,MAX_METADATA));
                 Element pkg=p.getDocumentElement();
-                if(!"package".equals(pkg.getLocalName())||
-                    p.getElementsByTagNameNS("http://www.idpf.org/2007/opf","manifest").getLength()==0||
-                    p.getElementsByTagNameNS("http://www.idpf.org/2007/opf","spine").getLength()==0)
-                    throw new ImportError("Invalid EPUB package.");
-                NodeList items=p.getElementsByTagNameNS("http://www.idpf.org/2007/opf","item");
-                for(int j=0;j<items.getLength();j++){
-                    Element item=(Element)items.item(j);
+                if(!named(pkg,OPF_NS,"package"))throw new ImportError("Invalid EPUB package.");
+                rejectXmlBase(p);
+                Element manifest=singleChild(pkg,OPF_NS,"manifest"),spine=singleChild(pkg,OPF_NS,"spine");
+                List<Element> items=children(manifest,OPF_NS,"item");
+                List<Element> spineItems=children(spine,OPF_NS,"itemref");
+                if(items.isEmpty()||spineItems.isEmpty()||
+                    p.getElementsByTagNameNS(OPF_NS,"manifest").getLength()!=1||
+                    p.getElementsByTagNameNS(OPF_NS,"spine").getLength()!=1||
+                    p.getElementsByTagNameNS(OPF_NS,"item").getLength()!=items.size()||
+                    p.getElementsByTagNameNS(OPF_NS,"itemref").getLength()!=spineItems.size())
+                    throw new ImportError("Invalid EPUB manifest or spine placement.");
+                Map<String,String> fallbackById=new HashMap<>();
+                for(Element item:items){
+                    String id=item.getAttribute("id");
+                    if(id.isBlank()||!id.equals(id.strip())||fallbackById.putIfAbsent(id,item.getAttribute("fallback"))!=null)
+                        throw new ImportError("Missing or duplicate EPUB manifest ID.");
                     List<String> props=Arrays.asList(item.getAttribute("properties").split("\\s+"));
                     if(props.contains("scripted")||props.contains("remote-resources"))
                         throw new ImportError("This EPUB needs active scripts or remote resources; only passive offline EPUBs are supported.");
-                    String media=item.getAttribute("media-type").toLowerCase(Locale.ROOT);
+                    String media=mediaBase(item.getAttribute("media-type"));
                     String resource=resolveLocal(path,item.getAttribute("href"));
                     if(zip.getEntry(resource)==null||zip.getEntry(resource).isDirectory())
                         throw new ImportError("Declared EPUB resource is missing.");
@@ -242,6 +265,10 @@ public final class EpubArchive {
                         "application/font-sfnt","application/font-woff","application/x-font-ttf","application/x-font-opentype").contains(media))
                         fonts.add(resource);
                 }
+                for(Element itemref:spineItems)
+                    if(!fallbackById.containsKey(itemref.getAttribute("idref")))
+                        throw new ImportError("EPUB spine references an undeclared resource.");
+                validateFallbacks(fallbackById);
                 found=true;
             }
             if(!found)throw new ImportError("EPUB root package missing.");
@@ -268,11 +295,58 @@ public final class EpubArchive {
             }
         }catch(ZipException e){throw new ImportError("This file is not a readable EPUB archive. Download an unprotected EPUB copy.");}
     }
+    private static boolean named(Element element,String namespace,String name){
+        return namespace.equals(element.getNamespaceURI())&&name.equals(element.getLocalName());
+    }
+    private static List<Element> children(Element parent,String namespace,String name){
+        List<Element> matches=new ArrayList<>();
+        for(Node child=parent.getFirstChild();child!=null;child=child.getNextSibling())
+            if(child instanceof Element e&&named(e,namespace,name))matches.add(e);
+        return matches;
+    }
+    private static Element singleChild(Element parent,String namespace,String name)throws ImportError{
+        List<Element> matches=children(parent,namespace,name);
+        if(matches.size()!=1)throw new ImportError("Missing or ambiguous EPUB "+name+".");
+        return matches.get(0);
+    }
+    /** EPUB package/container paths have a single archive base. Do not allow a second base
+     * interpretation to invalidate the resource checks before Readium sees those bytes. */
+    private static void rejectXmlBase(Document document)throws ImportError{
+        NodeList all=document.getElementsByTagName("*");
+        for(int i=0;i<all.getLength();i++)
+            if(((Element)all.item(i)).hasAttributeNS("http://www.w3.org/XML/1998/namespace","base"))
+                throw new ImportError("EPUB base address is not supported.");
+    }
+    /** Resource type checks must still apply to a publisher's MIME parameter or extra whitespace.
+     * Nonstandard filename extensions are valid for manifest resources; cannot use suffix alone. */
+    private static String mediaBase(String value)throws ImportError{
+        int semicolon=value.indexOf(';');
+        String base=(semicolon<0?value:value.substring(0,semicolon)).strip().toLowerCase(Locale.ROOT);
+        if(!base.matches("[a-z0-9!#$%&'*+.^_`|~-]+/[a-z0-9!#$%&'*+.^_`|~-]+"))
+            throw new ImportError("Invalid EPUB resource media type.");
+        return base;
+    }
+    /** Check manifest fallback chains iteratively, so publisher mistakes cannot send the
+     * parser into an unresolved or cyclic fallback. Linear time across manifest IDs. */
+    private static void validateFallbacks(Map<String,String> edges)throws ImportError{
+        Set<String> complete=new HashSet<>();
+        for(String start:edges.keySet()){
+            if(complete.contains(start))continue;
+            Set<String> chain=new HashSet<>();String next=start;
+            while(!next.isEmpty()&&!complete.contains(next)){
+                if(!edges.containsKey(next)||!chain.add(next))
+                    throw new ImportError("EPUB manifest fallback is missing or cyclic.");
+                next=edges.get(next);
+            }
+            complete.addAll(chain);
+        }
+    }
     private static void validateFontEmbedding(ZipFile zip,ZipEntry entry,Set<String> declaredFonts)throws IOException{
         String ns="http://www.w3.org/2001/04/xmlenc#";
         Document d=parseXml(readSmall(zip,entry,MAX_METADATA));
-        if(!"encryption".equals(d.getDocumentElement().getLocalName()))
+        if(!named(d.getDocumentElement(),CONTAINER_NS,"encryption"))
             throw new ImportError("Unsupported EPUB protection metadata.");
+        rejectXmlBase(d);
         NodeList data=d.getElementsByTagNameNS(ns,"EncryptedData");
         if(data.getLength()==0)throw new ImportError("Unsupported EPUB protection metadata.");
         Set<String> targets=new HashSet<>();
@@ -372,13 +446,22 @@ public final class EpubArchive {
     private static void verifyFirstMimetype(Path file)throws IOException{
         try(InputStream in=Files.newInputStream(file)){
             byte[] h=in.readNBytes(30);
+            byte[] expected=MIME.getBytes(StandardCharsets.US_ASCII);
             if(h.length!=30 || h[0]!=0x50||h[1]!=0x4b||h[2]!=3||h[3]!=4 ||
-               le16(h,8)!=0||le16(h,26)!=8||le16(h,28)!=0||
-               !Arrays.equals(in.readNBytes(8),"mimetype".getBytes(StandardCharsets.US_ASCII)))
+               (le16(h,6)&0x2041)!=0||le16(h,8)!=0||le16(h,26)!=8||le16(h,28)!=0||
+               !Arrays.equals(in.readNBytes(8),"mimetype".getBytes(StandardCharsets.US_ASCII))||
+               !Arrays.equals(in.readNBytes(expected.length),expected))
                 throw new ImportError("Not a standard EPUB mimetype header.");
+            // The first local ZIP header is checked independently of the central directory.
+            // A data-descriptor flag permits unset local sizes/CRC; otherwise these must match.
+            CRC32 crc=new CRC32();crc.update(expected);
+            if((le16(h,6)&8)==0&&(le32(h,14)!=crc.getValue()||
+               le32(h,18)!=expected.length||le32(h,22)!=expected.length))
+                throw new ImportError("Invalid local EPUB mimetype metadata.");
         }
     }
     private static int le16(byte[] h,int i){return (h[i]&255)|((h[i+1]&255)<<8);}
+    private static long le32(byte[] h,int i){return Integer.toUnsignedLong(le16(h,i)|(le16(h,i+2)<<16));}
     private static byte[] readSmall(ZipFile z,ZipEntry e,long max)throws IOException{
         if(e.getSize()>max)throw new ImportError("EPUB metadata too large.");
         try(InputStream in=z.getInputStream(e)){

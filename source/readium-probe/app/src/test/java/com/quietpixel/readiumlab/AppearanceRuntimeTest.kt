@@ -69,4 +69,26 @@ class AppearanceRuntimeTest{
             choose(12,3);assertEquals("MEDIUM",prefs.getString("weight",null))
         }finally{controller.pause().stop().destroy()}
     }
+    @Test fun nightThemeUsesReadiumsDarkPaletteWithoutStrippingAuthoredLayout(){
+        val normal=ReaderStyle.defaults(1f)
+        val night=normal.withPaper(ReaderStyle.Paper.NIGHT)
+        val p=ReaderTypography.preferences(night)
+        assertEquals(org.readium.r2.navigator.preferences.Theme.DARK,p.theme)
+        assertEquals(true,p.publisherStyles)
+        assertEquals(normal.effectiveScale(),night.effectiveScale(),0.001)
+        val c=Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
+        try{
+            val a=c.get()
+            fun field(n:String)=MainActivity::class.java.getDeclaredField(n).apply{isAccessible=true}
+            field("style").set(a,night)
+            MainActivity::class.java.getDeclaredMethod("applyChrome").apply{isAccessible=true}.invoke(a)
+            val root=field("root").get(a) as android.view.View
+            val toolbar=field("readingToolbar").get(a) as android.view.View
+            val play=field("play").get(a) as android.widget.Button
+            assertEquals(ReaderStyle.Paper.NIGHT.back,(root.background as android.graphics.drawable.ColorDrawable).color)
+            assertEquals(ReaderStyle.Paper.NIGHT.back,(toolbar.background as android.graphics.drawable.ColorDrawable).color)
+            assertEquals(ReaderStyle.Paper.NIGHT.ink,play.currentTextColor)
+        }finally{c.pause().stop().destroy()}
+    }
+
 }

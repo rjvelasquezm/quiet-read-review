@@ -508,7 +508,7 @@ open class MainActivity:FragmentActivity() {
         currentBookId?.let{reentryPrefs.edit().putLong(it,System.currentTimeMillis()).apply()}
         contextMoved()
         pageKeyGate.clear();activeSelectionMode=null
-        cancelCanvasMove();++moveSequence;detourJob?.cancel();detourJob=null;closeDestinations()
+        cancelCanvasMove();appearanceJob?.cancel();appearanceJob=null;++moveSequence;detourJob?.cancel();detourJob=null;closeDestinations()
         visible=false;lastFollowed=null;followGesture.cancel();cancelManualTurn();stopShelfDisplay()
         ++userTicket;pending?.cancel();pending=null;pendingStart=null
         collector?.cancel();collector=null
@@ -1824,8 +1824,14 @@ open class MainActivity:FragmentActivity() {
     }
     private fun changeAppearance(next:ReaderStyle,persist:Boolean=true){
         if(next==style||bookJob?.isActive==true)return
+        if(manualSeekJob?.isActive==true||unresolvedManualPage!=null){
+            status.text="Finish moving to the selected page before changing appearance."
+            return
+        }
         val expectedBook=currentBookId;val expectedScope=appearanceOverrideId;val ticket=bookTicket
-        fun sameContext()=expectedBook==currentBookId&&expectedScope==appearanceOverrideId&&ticket==bookTicket&&!isDestroyed
+        val expectedMode=mode;val move=++moveSequence
+        fun sameContext()=expectedBook==currentBookId&&expectedScope==appearanceOverrideId&&ticket==bookTicket&&
+            move==moveSequence&&expectedMode==mode&&visible&&!isDestroyed&&!isFinishing
         fun applyStyle():Boolean{
             if(!sameContext())return false
             try{
@@ -1844,16 +1850,21 @@ open class MainActivity:FragmentActivity() {
         appearanceJob=lifecycleScope.launch{
             val v=visual
             val id=expectedBook
-            val anchor=if(mode==1&&follow)audio.takeIf{it.bookId==id}?.audible?:ReaderAnchor.probe{v?.firstVisibleElementLocator()}
-                else ReaderAnchor.probe{v?.firstVisibleElementLocator()}?:id?.let{FixtureStore.snapshot(it)?.locator}
+            val anchor=if(mode!=0)currentChapterCursor()
+                else if(silentPositionArmed)ReaderAnchor.probe{v?.firstVisibleElementLocator()}?:currentChapterCursor()
+                else currentChapterCursor()
             if(!sameContext()||v!==visual)return@launch
             if(!applyStyle())return@launch
             if(mode==0&&anchor!=null&&id!=null){silentPositionArmed=false;FixtureStore.position(id,anchor)}
             v?.submitPreferences(ReaderTypography.preferences(style))
-            // The semantic anchor is preserved across reflow; narration stream is not changed.
-            if(anchor!=null&&mode!=2)v?.go(anchor,false)
-            if(mode==1&&follow)showAudible()
-            if(v!=null&&id!=null)runCatching{paintAnnotations(v,id)}
+            // Preserve the semantic place across reflow, but a new swipe or
+            // Activity stop cancels this operation. While following speech,
+            // use its current actual range, not a stale pre-layout snapshot.
+            if(sameContext()&&v===visual){
+                if(mode==1&&follow){lastFollowed=null;showAudible()}
+                else if(anchor!=null&&mode!=2)v?.go(anchor,false)
+            }
+            if(sameContext()&&v===visual&&v!=null&&id!=null)runCatching{paintAnnotations(v,id)}
         }
     }
     private fun confirmLibraryReturn(){
@@ -2702,7 +2713,7 @@ open class MainActivity:FragmentActivity() {
             val rect=android.graphics.Rect()
             if(reader.getGlobalVisibleRect(rect)&&rect.contains(event.rawX.toInt(),event.rawY.toInt())){
                 // Invalidate pending source/AI context even before Navigator delivers a new locator.
-                cancelCanvasMove();++moveSequence;contextMoved()
+                cancelCanvasMove();appearanceJob?.cancel();appearanceJob=null;++moveSequence;contextMoved()
                 if(mode==1){
                     followGesture.down(event.rawX,event.rawY)
                 } else silentPositionArmed=true
@@ -2711,9 +2722,11 @@ open class MainActivity:FragmentActivity() {
             followGesture.moved(event.rawX,event.rawY,android.view.ViewConfiguration.get(this).scaledTouchSlop.toFloat())){
             // Suspend old automatic page jumps until actual swipe settles.
             ++manualEpoch;manualSeekJob?.cancel();manualTurn.begin(renderedPage);manualTurn.drag();follow=false;lastFollowed=null;updateControls()
-        }else if(event.actionMasked==MotionEvent.ACTION_CANCEL){
+        }else if(event.actionMasked==MotionEvent.ACTION_POINTER_DOWN||event.actionMasked==MotionEvent.ACTION_CANCEL){
             followGesture.cancel()
-            if(manualTurn.pending()){manualTurn.cancel();follow=true;lastFollowed=null;updateControls()}
+            if(manualTurn.pending()){
+                manualTurn.cancel();follow=true;lastFollowed=null;updateControls()
+            }
         }else if(event.actionMasked==MotionEvent.ACTION_UP){
             followGesture.cancel()
             val result=super.dispatchTouchEvent(event)

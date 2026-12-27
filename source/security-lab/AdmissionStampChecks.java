@@ -17,7 +17,7 @@ public final class AdmissionStampChecks {
             check(Arrays.equals(valid,Files.readAllBytes(edition.file())),"original unchanged");
             Files.writeString(marker,"old-policy\n"+edition.id());
             EpubArchive.verifyAdmission(edition.file(),edition.id());
-            check(Files.readString(marker).startsWith("quiet-epub-passive-2\n"),"old stamp revalidated");
+            check(Files.readString(marker).startsWith("quiet-epub-passive-3\n"),"old stamp revalidated");
             Files.write(edition.file(),new byte[]{0});
             try{EpubArchive.verifyAdmission(edition.file(),edition.id());throw new AssertionError("changed file admitted");}
             catch(EpubArchive.ImportError ok){count++;}
@@ -27,11 +27,11 @@ public final class AdmissionStampChecks {
             Files.write(old,bad);
             String id=EpubArchive.hash(old);
             Path oldStamp=old.resolveSibling("book.epub.admission");
-            Files.writeString(oldStamp,"old-policy\n"+id);
+            Files.writeString(oldStamp,"quiet-epub-passive-2\n"+id+"\n");
             try{EpubArchive.verifyAdmission(old,id);throw new AssertionError("old policy bypass");}
             catch(EpubArchive.ImportError ok){count++;}
             check(Arrays.equals(bad,Files.readAllBytes(old)),"old rejected publication preserved");
-            check(Files.readString(oldStamp).startsWith("old-policy"),"no new receipt for rejected publication");
+            check(Files.readString(oldStamp).startsWith("quiet-epub-passive-2"),"no new receipt for rejected publication");
             try(var s=EpubArchiveTest.stage(root,valid)){
                 Files.write(s.file(),new byte[]{9});
                 try{s.commit("Changed staging");throw new AssertionError("changed stage committed");}

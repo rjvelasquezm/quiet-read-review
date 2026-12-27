@@ -47,9 +47,13 @@ class SafeAreaRuntimeTest{
             insets(root,dp(6),dp(32),dp(8),dp(24))
             assertEquals(dp(6),root.paddingLeft);assertEquals(dp(32),root.paddingTop);assertEquals(dp(8),root.paddingRight);assertEquals(dp(24),root.paddingBottom)
             layout(root,w,h)
-            assertTrue(view(a,"header").top>=dp(32));assertTrue(view(a,"readingToolbar").bottom<=h-dp(24))
+            assertEquals(View.GONE,view(a,"header").visibility)
+            val toolbar=view(a,"readingToolbar")
+            assertEquals(dp(48),toolbar.height)
+            assertTrue(toolbar.bottom<=h-dp(24))
             val content=view(a,"readingContent")
-            assertTrue(content.left>=dp(6));assertTrue(content.right<=w-dp(8));assertTrue(content.height>=dp(160))
+            assertTrue(content.left>=dp(6));assertTrue(content.right<=w-dp(8));assertTrue(content.top>=dp(32))
+            assertTrue(content.height>=((h-dp(32)-dp(24))*.90).toInt())
             field("quietCanvas").setBoolean(a,true);update(a);layout(root,w,h)
             assertEquals(View.VISIBLE,view(a,"canvasButton").visibility);assertTrue(view(a,"canvasButton").bottom<=h-dp(24))
             assertTrue(view(a,"readingContent").top>=dp(32))
@@ -70,16 +74,20 @@ class SafeAreaRuntimeTest{
             val d=a.resources.displayMetrics.density;fun dp(n:Int)=Math.round(n*d)
             val w=dp(640);val h=dp(320)
             insets(root,dp(42),dp(24),dp(10),dp(24));layout(root,w,h)
-            assertEquals(View.VISIBLE,view(a,"header").visibility);assertEquals(View.VISIBLE,view(a,"readingToolbar").visibility)
-            assertEquals(View.VISIBLE,view(a,"audioControls").visibility)
+            // The 0.64 reader-first spec retired the permanent top/audio bars.
+            // Verify safe-area behavior through the one actual transport row,
+            // not visibility of obsolete detached bars.
+            assertEquals(View.GONE,view(a,"header").visibility);assertEquals(View.VISIBLE,view(a,"readingToolbar").visibility)
+            assertEquals(View.GONE,view(a,"audioControls").visibility)
             for(name in listOf("locationToolbar","followButton","returnButton","searchRail","reentryCue","sleepTimerButton")){
                 assertEquals(name,View.GONE,view(a,name).visibility)
             }
             val content=view(a,"readingContent")
-            assertTrue("Reader needs visible space even during audio and error",content.height>=dp(48))
-            assertTrue(content.left>=dp(42));assertTrue(content.right<=w-dp(10))
-            assertTrue(view(a,"audioControls").bottom<=h-dp(24))
-            assertTrue(view(a,"header").top>=dp(24))
+            assertTrue("Reader keeps most of safe height even during audio and error",content.height>=((h-2*dp(24))*.80).toInt())
+            assertTrue(content.left>=dp(42));assertTrue(content.right<=w-dp(10));assertTrue(content.top>=dp(24))
+            val toolbar=view(a,"readingToolbar")
+            assertEquals(dp(48),toolbar.height)
+            assertTrue(toolbar.bottom<=h-dp(24))
             val status=view(a,"status") as TextView
             assertEquals(2,status.maxLines);assertTrue(status.isClickable);assertTrue(status.contentDescription.length>100)
             // Hidden short-height navigation still has an explicit menu route.
