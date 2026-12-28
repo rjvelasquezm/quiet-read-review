@@ -40,6 +40,11 @@ Do not run whole class by accident (also contains 20-minute scenario). Tags Quie
 
 Before actual phone test pause narration/return Library. Record selected book, provider, voice, read-along speed and font; test imports distinct synthetic titles quiet-split, quiet-split-fast, quiet-split-inline, sets provider device, voice af_heart and 1x/1.25x read-along. Restores previous font finally, other settings and active book need restoration. Don't remove user books; remove only clearly identified synthetic entries if requested. Normal app diagnostics are disabled; synthetic-only capture is consented.
 
+### Buddy harness preflight (before measuring playback)
+- Check Buddy version, actual display, and audio route. Its [background-mode guide](https://github.com/ghorbelhamdi/buddy-android/blob/main/docs/GUIDE.md#background-mode) documents default target-app muting on hidden displays and a mute-restoration defect in Buddy 2.4.0–2.7.0. A hidden display or unexpectedly muted app is a harness limitation, not proof of narrator failure. Use the real display and normal speaker/headphone route for visible page-turn and audible-quality judgments; do not change device-wide audio/debugging settings to manufacture a passing test.
+- Verify both signed APK hashes, installed package and registered instrumentation before starting. This branch contains source, not the signed APK pair. Buddy's phone-shell tool has a five-minute per-command bound; launch the three short cases individually. Use an already supported longer runner for the 20-minute scenario and report any harness timeout separately from actual playback stalls.
+- Before testing an existing installation, verify a supported way to record and restore the touched provider, voice, read-along rate, font, current book/location and paused state without exposing private book text. A test crash can skip cleanup. If safe restoration cannot be assured, use an explicitly approved isolated test installation instead. Restore the original book silently rather than unexpectedly resuming playback. Keep tests and exported logs scoped to synthetic fixtures.
+
 ## Review starting points
 - app/src/main/kotlin/com/chmouel/liseur/reader/ReaderScreen.kt, HeardViewportPermission.kt, SpokenPassage.kt
 - app/src/main/kotlin/com/chmouel/liseur/tts/ReadAloudPlayback.kt, KokoroDeviceTts.kt, KokoroPunctuationAudit.kt, PcmOutput.kt
