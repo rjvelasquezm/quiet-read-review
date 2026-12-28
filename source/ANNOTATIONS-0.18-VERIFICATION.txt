@@ -1,9 +1,0 @@
-Dec 27 2026 UTC. Gradle targeted testDebugUnitTest API37 only, 7 tests PASS, 0 errors/failures.
-AnnotationStorageRuntimeTest — actualSourceHighlightsAndNotesAreDurableDistinctAndExportable — PASS
-AnnotationStorageRuntimeTest — corruptAnnotationFileIsNotSilentlyOverwritten — PASS
-BookmarkRuntimeTest — nativeBookmarkPanelSeparatesJumpAndRemoveFromBack — PASS
-BookmarkRuntimeTest — exactToggleAndRemovePersistWithoutTouchingAnotherMarkOrEdition — PASS
-BookSearchRuntimeTest — nativeSearchRunsOnlyOnExplicitSubmitAndBack — PASS
-BookSearchRuntimeTest — directReaderSearchAndLocationControlsFitNarrowLargeText — PASS
-BookSearchRuntimeTest — realPublicationSearchFindsRepeatedPassagesWithoutNetwork — PASS
-Actual parser, exact local highlights/note storage and reread, edit/remove, export UTF8, corrupted journal unchanged, native annotation panel open/edit/remove/export/back callbacks, existing bookmarks and search regressions. Not actual WebView decoration or Android file picker export verification.

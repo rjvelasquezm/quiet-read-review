@@ -1,2 +1,0 @@
-Original 0.64 source checkpoint SHA256: d4dd6f45db9980863a37fe52334e20ab9b406b871f2854665b3a7bbb980e7957
-Implementation, tests and scripts copied unchanged; archived text logs have local build path redacted. Source laid out beneath source/.

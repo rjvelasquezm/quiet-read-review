@@ -1,6 +1,0 @@
-Actual targeted Gradle :app:testDebugUnitTest BUILD SUCCESSFUL 4m8s including cold dependencies. {'tests': 17, 'failures': 0, 'errors': 0, 'skipped': 0} across 4 suites. Android framework API37 only. Original official external fixture SHA256 matched previously pinned values, no external books bundled. Native selection, review, CreateDocument callback and actual synthetic provider output verified.
-com.quietpixel.readiumlab.LibraryBackupRuntimeTest 4 tests, 0 failures, 0 errors, 0 skipped
-com.quietpixel.readiumlab.LibraryNavigationRuntimeTest 9 tests, 0 failures, 0 errors, 0 skipped
-com.quietpixel.readiumlab.NotebookExportRuntimeTest 3 tests, 0 failures, 0 errors, 0 skipped
-com.quietpixel.readiumlab.NotebookSearchRuntimeTest 1 tests, 0 failures, 0 errors, 0 skipped
-Not actual Pixel acceptance.

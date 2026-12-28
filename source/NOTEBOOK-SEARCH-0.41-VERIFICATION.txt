@@ -1,6 +1,0 @@
-Actual targeted :app:testDebugUnitTest BUILD SUCCESSFUL 55s. {'tests': 10, 'failures': 0, 'errors': 0, 'skipped': 0} across 4 suites, API37 Android framework only.
-com.quietpixel.readiumlab.AnnotationStorageRuntimeTest 2 tests, 0 failures, 0 errors, 0 skipped
-com.quietpixel.readiumlab.LibraryBackupRuntimeTest 4 tests, 0 failures, 0 errors, 0 skipped
-com.quietpixel.readiumlab.MultiParagraphRuntimeTest 3 tests, 0 failures, 0 errors, 0 skipped
-com.quietpixel.readiumlab.NotebookSearchRuntimeTest 1 tests, 0 failures, 0 errors, 0 skipped
-Not physical Pixel acceptance.

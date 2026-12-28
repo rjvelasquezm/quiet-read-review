@@ -1,5 +1,0 @@
-December 27 2026 UTC. Final Gradle :app:testDebugUnitTest --tests *BookSearchRuntimeTest, Android API 37 only. BUILD SUCCESSFUL. Tests: 3; failures: 0; errors: 0.
-nativeSearchRunsOnlyOnExplicitSubmitAndBack — PASS
-directReaderSearchAndLocationControlsFitNarrowLargeText — PASS
-realPublicationSearchFindsRepeatedPassagesWithoutNetwork — PASS
-Actual Readium parser and SearchService on local authored synthetic EPUB: repeated matches, case-insensitive phrases, literal metacharacters, no matches, result cap, real positions. Native query submit/back and result click callback and 320dp/1.5x font scale reader toolbar tested. One-origin edition-scoped detour state tested, not actual WebView jumps or audio output. No physical phone/emulator or durable signing verification.

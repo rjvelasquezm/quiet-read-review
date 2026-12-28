@@ -1,7 +1,0 @@
-Dec 27 2026 UTC. Gradle targeted testDebugUnitTest API37 only, five tests PASS, zero errors/failures.
-AppearanceRuntimeTest — actualAppearanceDialogPersistsScrollMarginSpacingAndWindowOnlyBrightness — PASS
-AppearanceRuntimeTest — newSpacingChoicesAreIndependentAndMapToActualReadiumPreferences — PASS
-BookSearchRuntimeTest — nativeSearchRunsOnlyOnExplicitSubmitAndBack — PASS
-BookSearchRuntimeTest — directReaderSearchAndLocationControlsFitNarrowLargeText — PASS
-BookSearchRuntimeTest — realPublicationSearchFindsRepeatedPassagesWithoutNetwork — PASS
-Actual pinned Readium preference mapping and native Aa dialog, persisted appearance and app-only window brightness, search and navigation regression. Actual Android WebView and hardware display remain unverified.

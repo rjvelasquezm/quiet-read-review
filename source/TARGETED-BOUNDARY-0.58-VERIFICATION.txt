@@ -1,4 +1,0 @@
-com.quietpixel.readiumlab.NarrationContinuityRuntimeTest: 6 tests, 0 failures, 0 errors, 0 skipped
-com.quietpixel.readiumlab.SegmentLookaheadRuntimeTest: 19 tests, 0 failures, 0 errors, 0 skipped
-com.quietpixel.readiumlab.SegmentLookaheadTest: 6 tests, 0 failures, 0 errors, 0 skipped
-BUILD SUCCESSFUL in 1m 19s. Android 17 framework/JVM, not physical.

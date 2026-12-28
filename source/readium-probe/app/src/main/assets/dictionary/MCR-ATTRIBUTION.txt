@@ -1,8 +1,0 @@
-Spanish lemma associations are from Multilingual Central Repository version 3.0 (MCR 3.0), Spanish WordNet, via Open Multilingual Wordnet v1.4.
-MCR project: https://adimen.ehu.eus/web/node/2
-OMW source: https://github.com/omwn/omw-data/tree/v1.4/wns/mcr
-Original file: https://raw.githubusercontent.com/omwn/omw-data/v1.4/wns/mcr/wn-data-spa.tab
-Attribution 3.0 Unported (CC BY 3.0), https://creativecommons.org/licenses/by/3.0/
-Authors: Aitor Gonzalez-Agirre, Egoitz Laparra, German Rigau, Multilingual Central Repository version 3.0: upgrading a very large lexical knowledge base (2012). Distributed by the MCR and OMW projects.
-Adaptation: Unicode normalization, indexing, and deduplication of the exact Spanish lemma-to-Princeton-synset associations into a read-only SQLite database. No translations or definitions are generated. The corresponding English glosses are from Princeton WordNet 3.0 in a separate database, subject to its accompanying WordNet-LICENSE.txt.
-See MCR-LICENSE.txt for the source package license.
